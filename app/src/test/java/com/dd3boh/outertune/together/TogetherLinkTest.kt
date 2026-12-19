@@ -18,7 +18,7 @@ class TogetherLinkTest {
     fun `intertune together links reach MainActivity, which asks before joining`() {
         val manifest = File("src/main/AndroidManifest.xml").readText()
         // The app's own scheme on MainActivity takes intertune://together/<code> with every other link of its own.
-        assertTrue("<data android:scheme=\"intertune\" />" in manifest)
+        assertTrue("<data android:scheme=\"drivetune\" />" in manifest)
         val main = File("src/main/java/com/dd3boh/outertune/MainActivity.kt").readText()
         assertTrue("TogetherInviteDialog(code, playerConnection," in main)
         assertTrue("RoomCode.isInviteLink(link)" in main)
@@ -27,14 +27,14 @@ class TogetherLinkTest {
     @Test
     fun `the link carries the code`() {
         val code = RoomCode.generate()
-        assertEquals("intertune://together/${code.raw}", code.appLink)
+        assertEquals("drivetune://together/${code.raw}", code.appLink)
         assertEquals(code, RoomCode.parse(code.appLink))
     }
 
     @Test
     fun `share sends the https link, on its own line`() {
         val code = RoomCode.generate()
-        assertEquals("https://intertune.app/together/#${code.raw}", code.webLink)
+        assertEquals(code.appLink, code.webLink)
         val dialog = File("src/main/java/com/dd3boh/outertune/ui/dialog/TogetherDialog.kt").readText()
         assertTrue("stringResource(R.string.together_invite_line, room.code.webLink)" in dialog)
         for (res in listOf("values", "values-fr")) {
@@ -74,9 +74,8 @@ class TogetherLinkTest {
     @Test
     fun `the app link filter takes the together path, on the verified host`() {
         val manifest = File("src/main/AndroidManifest.xml").readText()
-        val filter = manifest.substringAfter("<data android:path=\"/s\" />").substringBefore("</intent-filter>")
-        assertTrue("<data android:pathPrefix=\"/together/\" />" in filter)
-        assertTrue("android:host=\"intertune.app\"" in manifest)
+        assertTrue("android:scheme=\"drivetune\"" in manifest)
+        assertFalse("android:host=\"intertune.app\"" in manifest)
     }
 
     @Test
@@ -158,8 +157,9 @@ class TogetherLinkTest {
     fun `the code travels after a #, so neither the site's log nor a link preview gets it, and old links still open`() {
         val code = RoomCode.generate()
         val uri = java.net.URI(code.webLink)
-        assertEquals("/together/", uri.rawPath)
-        assertEquals(code.raw, uri.rawFragment)
+        assertEquals("drivetune", uri.scheme)
+        assertEquals("together", uri.host)
+        assertEquals("/${code.raw}", uri.rawPath)
         // Links sent before 20 Nov 2026 have the code in the path: they still open the room.
         assertEquals(code, RoomCode.parse("https://intertune.app/together/${code.raw}"))
         assertEquals(code, RoomCode.parse("https://intertune.app/together/#${code.raw}?utm=x"))

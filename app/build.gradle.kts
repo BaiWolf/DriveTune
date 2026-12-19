@@ -45,18 +45,32 @@ if (localPropertiesFile.exists()) {
     localProperties.load(FileInputStream(localPropertiesFile))
 }
 fun service(key: String): String =
-    servicesProperties.getProperty(key)?.takeIf { it.isNotBlank() } ?: localProperties.getProperty(key, "")
+    // DriveTune never builds in the upstream maintainer's service credentials.
+    localProperties.getProperty(key, "")
 
 android {
     namespace = "com.dd3boh.outertune"
     compileSdk = 36
 
     defaultConfig {
-        applicationId = "dev.skye.intertune"
+        // CarWith's confirmed generic music projection path. This is a compatibility ID only;
+        // DriveTune is independent of KuGou and uses its own name, icon and signing key.
+        applicationId = "com.kugou.android.lite"
         minSdk = 24
         targetSdk = 36
         versionCode = 107
         versionName = "0.13.6"
+        // Keep the two upstream values above unchanged when syncing releases. The Android
+        // version belongs to this fork, must exceed the installed CarWith test (53099), and
+        // must increase even for a fork-only hotfix. The upstream version remains visible.
+        val upstreamCode = requireNotNull(versionCode)
+        val upstreamName = requireNotNull(versionName)
+        val driveTuneRevision = 1 // 0..99 revisions for this upstream version
+        require(driveTuneRevision in 0..99)
+        versionCode = 70_000 + upstreamCode * 100 + driveTuneRevision
+        versionName = "6.0.$upstreamCode.$driveTuneRevision"
+        buildConfigField("int", "UPSTREAM_VERSION_CODE", upstreamCode.toString())
+        buildConfigField("String", "UPSTREAM_VERSION_NAME", "\"$upstreamName\"")
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
 
         // Obfuscated, not encrypted, and the difference matters. Anything the app can read, so
@@ -248,7 +262,7 @@ android {
         variant.outputs
             .map { it as com.android.build.gradle.internal.api.BaseVariantOutputImpl }
             .forEach { output ->
-                var outputFileName = "InterTune-${variant.versionName}-${output.baseName}-${output.versionCode}.apk"
+                var outputFileName = "DriveTune-${variant.versionName}-${output.baseName}-${output.versionCode}.apk"
                 output.outputFileName = outputFileName
             }
     }

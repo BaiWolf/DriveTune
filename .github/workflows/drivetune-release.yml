@@ -1,0 +1,115 @@
+name: Build and release DriveTune
+
+on:
+  push:
+    branches: [carwith]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: drivetune-release
+  cancel-in-progress: false
+
+jobs:
+  build:
+    if: github.repository == 'BaiWolf/DriveTune' && github.ref == 'refs/heads/carwith'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          submodules: recursive
+          persist-credentials: false
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '21'
+          cache: gradle
+      - name: Install Android SDK components
+        run: |
+          sdkmanager --channel=3 --install "platforms;android-36" "build-tools;36.0.0" "ndk;29.0.13113456" "cmake;3.31.6"
+      - name: Build unsigned core APK and test update source
+        run: |
+          chmod +x gradlew
+          ./gradlew --no-daemon :app:assembleCoreRelease :app:testCoreReleaseUnitTest --tests 'com.dd3boh.outertune.utils.DriveTuneReleaseSourceTest'
+      - name: Collect unsigned APK
+        run: |
+          mapfile -t apks < <(find app/build/outputs/apk/core/release -maxdepth 1 -type f -name '*.apk')
+          test "${#apks[@]}" -eq 1
+          mkdir -p "$RUNNER_TEMP/unsigned"
+          cp "${apks[0]}" "$RUNNER_TEMP/unsigned/DriveTune-unsigned.apk"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: unsigned-core-apk
+          path: ${{ runner.temp }}/unsigned/DriveTune-unsigned.apk
+          if-no-files-found: error
+
+  release:
+    needs: build
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    permissions:
+      contents: write
+    # No checkout, Gradle project, or upstream code in this job. The key is only present
+    # in the isolated signing step, never during the source build.
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          name: unsigned-core-apk
+          path: ${{ runner.temp }}/unsigned
+      - name: Ensure APK tools are available
+        run: sdkmanager --install "build-tools;36.0.0"
+      - name: Check package and version, then sign
+        id: signed
+        env:
+          KEYSTORE_B64: ${{ secrets.DRIVETUNE_KEYSTORE_B64 }}
+          KEY_PASS: ${{ secrets.DRIVETUNE_KEYSTORE_PASSWORD }}
+        run: |
+          set -euo pipefail
+          test -n "$KEYSTORE_B64" && test -n "$KEY_PASS"
+          tools="$ANDROID_HOME/build-tools/36.0.0"
+          mkdir -p "$RUNNER_TEMP/release"
+          unsigned="$RUNNER_TEMP/unsigned/DriveTune-unsigned.apk"
+          meta="$($tools/aapt dump badging "$unsigned")"
+          pkg="$(sed -n "s/^package: name='\([^']*\)'.*/\1/p" <<< "$meta")"
+          code="$(sed -n "s/^package: .*versionCode='\([^']*\)'.*/\1/p" <<< "$meta")"
+          version="$(sed -n "s/^package: .*versionName='\([^']*\)'.*/\1/p" <<< "$meta")"
+          test "$pkg" = 'com.kugou.android.lite'
+          test "$code" -gt 53099
+          [[ "$version" =~ ^[0-9]+\.[0-9]+\.[0-9]+\.[0-9]+$ ]]
+          grep -Fq "application-label:'DriveTune'" <<< "$meta"
+          "$tools/aapt" dump xmltree "$unsigned" AndroidManifest.xml | grep -F 'android.media.browse.MediaBrowserService' >/dev/null
+          key="$RUNNER_TEMP/drivetune-release.p12"
+          trap 'rm -f "$key"' EXIT
+          umask 077
+          printf '%s' "$KEYSTORE_B64" | base64 -d > "$key"
+          aligned="$RUNNER_TEMP/DriveTune-aligned.apk"
+          asset="DriveTune-${version}-core-release-${code}.apk"
+          signed="$RUNNER_TEMP/release/$asset"
+          "$tools/zipalign" -P 16 -f 4 "$unsigned" "$aligned"
+          "$tools/apksigner" sign --ks "$key" --ks-key-alias carwith-test --ks-pass env:KEY_PASS --key-pass env:KEY_PASS --v1-signing-enabled false --v2-signing-enabled true --v3-signing-enabled false --v4-signing-enabled false --out "$signed" "$aligned"
+          "$tools/apksigner" verify --verbose --print-certs "$signed" | tee "$RUNNER_TEMP/certs.txt"
+          grep -Fq 'Signer #1 certificate SHA-256 digest: b28b5f07b3d8b61579c7bbb7141de02bfb8ca126ed505cd1d0634f0a7a813396' "$RUNNER_TEMP/certs.txt"
+          "$tools/zipalign" -c -P 16 4 "$signed"
+          (cd "$RUNNER_TEMP/release" && sha256sum "$asset" > "$asset.sha256")
+          echo "version=$version" >> "$GITHUB_OUTPUT"
+          echo "code=$code" >> "$GITHUB_OUTPUT"
+          echo "asset=$asset" >> "$GITHUB_OUTPUT"
+      - name: Publish GitHub Release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          VERSION: ${{ steps.signed.outputs.version }}
+          VERSION_CODE: ${{ steps.signed.outputs.code }}
+          ASSET: ${{ steps.signed.outputs.asset }}
+        run: |
+          set -euo pipefail
+          tag="v$VERSION"
+          if gh release view "$tag" >/dev/null 2>&1; then
+            echo "Release $tag already exists. Increment driveTuneRevision before releasing changed code."
+            exit 1
+          fi
+          notes="DriveTune CarWith compatibility build. Android version code: $VERSION_CODE. Source commit: $GITHUB_SHA. Independent of KuGou and Xiaomi; Android requires confirmation of updates."
+          gh release create "$tag" "$RUNNER_TEMP/release/$ASSET" "$RUNNER_TEMP/release/$ASSET.sha256" --title "DriveTune $VERSION" --notes "$notes" --target "$GITHUB_SHA" --latest

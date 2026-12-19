@@ -116,18 +116,8 @@ class OpenLinksTest {
     // What sits on it
 
     @Test
-    fun `the share page's two paths and its songs' own pages, verified`() {
-        val page = onLinks.single { "intertune.app" in it.all("host") }
-        assertTrue("autoVerify", page.autoVerify)
-        assertEquals(setOf(view), page.actions)
-        assertEquals(browsable, page.categories)
-        assertEquals(setOf("https"), page.all("scheme"))
-        assertEquals(setOf("intertune.app"), page.all("host"))
-        assertEquals(setOf("/s", "/s/"), page.all("path"))
-        // A song's page, /s/v/<id> (the version after 0.12.6): that prefix and no wider, so /sitemap.xml stays the browser's.
-        // And a listening room's invite, /together/<code>.
-        assertEquals(setOf("/s/v/", "/together/"), page.all("pathPrefix"))
-        for (attribute in listOf("pathPattern", "pathAdvancedPattern", "pathSuffix")) assertTrue(attribute, page.all(attribute).isEmpty())
+    fun `the fork does not register the upstream verified domain`() {
+        assertTrue(onLinks.none { "intertune.app" in it.all("host") })
     }
 
     @Test
@@ -165,9 +155,9 @@ class OpenLinksTest {
 
     @Test
     fun `those four are all it holds, and the domains Android verifies are the six it always asked for`() {
-        assertEquals(4, onLinks.size)
+        assertEquals(3, onLinks.size)
         val verified = onLinks.filter { it.autoVerify }.flatMap { it.all("host") }.toSet()
-        assertEquals(setOf("intertune.app", "youtube.com", "m.youtube.com", "www.youtube.com", "music.youtube.com", "youtu.be"), verified)
+        assertEquals(setOf("youtube.com", "m.youtube.com", "www.youtube.com", "music.youtube.com", "youtu.be"), verified)
         // A tag with a link on it is a link to open too: it follows the switch with the others.
         assertTrue(onLinks.all { tag in it.actions && view in it.actions || it.actions == setOf(view) })
     }
@@ -186,7 +176,7 @@ class OpenLinksTest {
     @Test
     fun `MainActivity keeps no web address, no YouTube scheme and no tag, and of its links only the app's own scheme`() {
         val withData = onMain.filter { view in it.actions && it.data.isNotEmpty() }
-        assertEquals("the app's own scheme, and nothing else", listOf(setOf("intertune")), withData.map { it.all("scheme") })
+        assertEquals("the app's own scheme, and nothing else", listOf(setOf("intertune", "drivetune")), withData.map { it.all("scheme") })
         assertTrue(onMain.none { tag in it.actions })
         assertTrue(onMain.none { it.autoVerify })
         val hosts = onMain.flatMap { it.all("host") }

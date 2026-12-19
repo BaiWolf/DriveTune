@@ -18,7 +18,6 @@ import com.dd3boh.outertune.constants.LastDownloadUrlKey
 import com.dd3boh.outertune.constants.LastReleaseUrlKey
 import com.dd3boh.outertune.constants.LastVersionCodeKey
 import com.dd3boh.outertune.constants.LastVersionKey
-import com.dd3boh.outertune.constants.SignedUpdateSeqKey
 import com.dd3boh.outertune.constants.UpdateAvailableKey
 import com.dd3boh.outertune.constants.UpdateCheckEnabledKey
 import com.dd3boh.outertune.extensions.isInternetConnected
@@ -45,16 +44,15 @@ import javax.inject.Inject
 import javax.inject.Singleton
 
 /**
- * Tells the user when a newer InterTune release exists.
+ * Tells the user when a newer DriveTune release exists.
  *
  * This only ever reads a small JSON document. Fetching the new APK and handing it to Android's
  * installer is [UpdateInstaller]'s, and a copy installed by an F-Droid client is pointed at its
  * F-Droid page instead; see [InstallSource].
  *
  * Opt in. Nothing is fetched until the user turns it on, because a version check is a network
- * request to a third party that reveals roughly when the app is used. It asks GitHub and the signed
- * latest.json on intertune.app together (SignedDocument), and the newer version wins: every place the
- * address book names for them (AddressBook's releasesApi and update), all at once.
+ * request to a third party that reveals roughly when the app is used. It asks only the public
+ * BaiWolf/DriveTune GitHub release feed; no maintainer-owned upstream update host is queried.
  */
 @Singleton
 class UpdateChecker @Inject constructor(
@@ -118,8 +116,9 @@ class UpdateChecker @Inject constructor(
             _available.value = fake
             return@withContext fake
         }
-        // A fork never asks InterTune's releases: they are not its updates (FORKS.md).
-        if (!BuiltInKeys.official) return@withContext null
+        // Only the exact signed DriveTune installation uses our own release feed. Debug/preview
+        // packages do not try to replace it, and no upstream maintainer service is contacted.
+        if (!DriveTuneReleaseSource.isInstalledVariant(context.packageName)) return@withContext null
         val store = context.dataStore
         if (!force && !store.get(UpdateCheckEnabledKey, false)) return@withContext null
         // Offline means the check could not be made, not that there is no update: show an update
@@ -141,15 +140,8 @@ class UpdateChecker @Inject constructor(
             return@withContext restoreFromDisk()
         }
 
-        // GitHub and the signed copy on intertune.app (SignedDocument), asked together every time, and the
-        // newer version wins: a GitHub that still answers with an old release (an account locked, not
-        // closed) cannot hide a newer one, and GitHub not answering (its rate limit, a block, the account
-        // gone) is not the end of it. Every place the address book names for each, all at once (AddressBook).
-        // Android installs an update only when it is signed like the app already there, wherever the apk
-        // comes from.
-        val book = AddressBook.current
-        val (bodies, fromSite) = askEveryHost(book.releasesApi, ::releaseFrom) { signedLatest(book.update) }
-        if (bodies.all { it == null } && fromSite == null) {
+        val body = runCatching { releaseFrom(DriveTuneReleaseSource.API) }.getOrNull()
+        if (body == null) {
             // A network that claims internet access can still fail here: a captive portal, a bad
             // DNS answer, a timeout, GitHub's rate limit. Treated like offline.
             Log.i(TAG, "Update check failed, leaving the last check time alone so it retries")
@@ -164,8 +156,7 @@ class UpdateChecker @Inject constructor(
         // a single flaky moment suppress checks for the whole interval.
         context.dataStore.edit { it[LastUpdateCheckKey] = now }
 
-        val fromGitHub = newestRelease(bodies.map { body -> body?.let { runCatching { parse(it) }.getOrNull() } })
-        val update = newerUpdate(fromGitHub, fromSite) ?: return@withContext null
+        val update = runCatching { parse(body) }.getOrNull() ?: return@withContext null
 
         // Skipping is per version, so a newer one still gets through. And it holds back only the
         // checks that run by themselves: one the person starts offers the skipped version again.
@@ -216,6 +207,7 @@ class UpdateChecker @Inject constructor(
         val url = store.get(LastReleaseUrlKey, "")
         val apk = store.get(LastDownloadUrlKey, "")
         if (name.isEmpty() || url.isEmpty()) return null
+        if (!DriveTuneReleaseSource.releasePage(url) || !DriveTuneReleaseSource.assetUrl(apk)) return null
         if (!shouldOffer(code, BuildConfig.VERSION_CODE, store.get(DismissedUpdateCodeKey, -1), manual = false)) return null
 
         val restored = Update(
@@ -242,10 +234,6 @@ class UpdateChecker @Inject constructor(
             changelog = "A test update from the fake-update file. Installing it puts the apk in the cache back over this build.",
         )
     }
-
-    /** The newest version as the newest signed latest.json on [hosts] gives it, every one asked at once, or null. */
-    private suspend fun signedLatest(hosts: List<String>): Update? =
-        SignedSources.newest(context, hosts, SignedDocument.UPDATE, SignedUpdateSeqKey)?.let(::latestUpdate)
 
     /**
      * What GitHub's API (or one shaped like it) at [url] says of the latest release, or null for no answer. Each
@@ -298,6 +286,8 @@ class UpdateChecker @Inject constructor(
     private fun parse(json: String): Update? {
         val release = JSONObject(json)
         if (release.optBoolean("draft") || release.optBoolean("prerelease")) return null
+        val releaseUrl = release.optString("html_url")
+        if (!DriveTuneReleaseSource.releasePage(releaseUrl)) return null
 
         // Keep the asset itself, not just its version. The apk url and size are what let the app
         // download and install the update rather than sending the user to a browser.
@@ -308,11 +298,12 @@ class UpdateChecker @Inject constructor(
         for (i in 0 until assets.length()) {
             val asset = assets.getJSONObject(i)
             val name = asset.optString("name")
-            val match = ASSET_VERSION_CODE.find(name) ?: continue
-            val assetCode = match.groupValues[1].toIntOrNull() ?: continue
+            val assetCode = DriveTuneReleaseSource.assetCode(name) ?: continue
+            val url = asset.optString("browser_download_url")
+            if (!DriveTuneReleaseSource.assetUrl(url, name)) continue
             if (assetCode > code) {
                 code = assetCode
-                downloadUrl = asset.optString("browser_download_url")
+                downloadUrl = url
                 size = asset.optLong("size", 0L)
             }
         }
@@ -321,7 +312,7 @@ class UpdateChecker @Inject constructor(
         return Update(
             versionCode = code,
             versionName = release.optString("tag_name").removePrefix("v"),
-            releaseUrl = release.optString("html_url"),
+            releaseUrl = releaseUrl,
             downloadUrl = downloadUrl,
             sizeBytes = size,
             changelog = release.optString("body"),
@@ -330,9 +321,6 @@ class UpdateChecker @Inject constructor(
 
     private companion object {
         private const val TAG = "UpdateChecker"
-
-        /** `InterTune-0.10.2-core-release-79.apk` -> 79 */
-        private val ASSET_VERSION_CODE = Regex("""-release-(\d+)\.apk$""")
 
         /**
          * Two minutes.

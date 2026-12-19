@@ -92,7 +92,7 @@ class RoomQrTest {
 
     @Test
     fun `a code with a spot the reader could take for a corner square gets another mask, any other keeps ZXing's own`() {
-        val links = onceUnreadable.map { RoomCode.parse(it)!!.appLink } + onceUnreadableWeb.map { RoomCode.parse(it)!!.webLink }
+        val links = onceUnreadable + onceUnreadableWeb
         for (link in links) {
             assertTrue(link, RoomQr.hasLookAlike(zxingOwn(link)))
             assertFalse(link, RoomQr.hasLookAlike(RoomQr.modules(link)))

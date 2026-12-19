@@ -64,7 +64,8 @@ class RoomCode private constructor(val raw: String) {
      * a #, so it never reaches the site's log or a chat app's link preview, which fetch the address without it (his pick
      * of 20 Nov 2026). The site reads it there, and in the path as links sent before then have it.
      */
-    val webLink: String get() = "${AddressBook.current.room}#$raw"
+    // This fork has no web invite server. Do not send the room code through the upstream site.
+    val webLink: String get() = appLink
 
     override fun equals(other: Any?) = other is RoomCode && other.raw == raw
     override fun hashCode() = raw.hashCode()
@@ -76,13 +77,13 @@ class RoomCode private constructor(val raw: String) {
         private const val ITERATIONS = 40_000
         private val random = SecureRandom()
 
-        const val APP_LINK = "intertune://together/"
+        const val APP_LINK = "drivetune://together/"
 
         /**
          * The web forms of an invite: where the address book says rooms are (AddressBook), and where they were before
          * it moved them, so an invite sent before a move still joins.
          */
-        val WEB_LINKS: List<String> get() = AddressBook.roomPages
+        val WEB_LINKS: List<String> get() = listOf("intertune://together/") + AddressBook.roomPages
 
         /** Whether [link] is a room's invite, in the app's own form or a web one ([webLinks]). */
         fun isInviteLink(link: String, webLinks: List<String> = WEB_LINKS): Boolean =

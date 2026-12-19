@@ -131,7 +131,7 @@ class SystemSearchTest {
             assertFalse("$build no longer declares its own", "SystemSearchProvider" in manifest)
         }
         // Each build's searchable asks its own provider: the release's id, and the two that add to it.
-        for ((build, id) in listOf("main" to "dev.skye.intertune", "debug" to "dev.skye.intertune.debug", "preview" to "dev.skye.intertune.preview")) {
+        for ((build, id) in listOf("main" to "com.kugou.android.lite", "debug" to "com.kugou.android.lite.debug", "preview" to "com.kugou.android.lite.preview")) {
             val authority = File(src, "$build/res/values/system_search.xml").readText()
             assertTrue("$build's searchable asks its own provider", ">$id.systemsearch<" in authority)
         }

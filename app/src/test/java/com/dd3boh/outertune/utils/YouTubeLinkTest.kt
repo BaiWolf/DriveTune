@@ -316,43 +316,14 @@ class YouTubeLinkTest {
     private fun NodeList.elements(): List<Element> = (0 until length).map { item(it) as Element }
 
     @Test
-    fun `Android opens the share page's and rooms' links in the app, verified, and leaves the rest of the site to the browser`() {
+    fun `legacy upstream links are parseable without claiming its domain`() {
         val manifest = DocumentBuilderFactory.newInstance().newDocumentBuilder().parse(File("src/main/AndroidManifest.xml"))
         val filters = manifest.getElementsByTagName("intent-filter").elements().filter { filter ->
             filter.getElementsByTagName("data").elements().any { "intertune.app" in it.getAttribute("android:host") }
         }
-        assertEquals("one filter for the site", 1, filters.size)
-        val filter = filters.single()
-        // On the activity "Open links in InterTune" turns on and off, with the YouTube links (OpenLinksTest).
-        assertEquals(".OpenLinksActivity", (filter.parentNode as Element).getAttribute("android:name"))
-        fun all(tag: String, attribute: String) =
-            filter.getElementsByTagName(tag).elements().map { it.getAttribute("android:$attribute") }.filter { it.isNotEmpty() }.toSet()
-        // Checked by Android against intertune.app/.well-known/assetlinks.json: once it passes, a tap opens the app straight away.
-        assertEquals("verified", "true", filter.getAttribute("android:autoVerify"))
-        assertEquals(setOf("android.intent.action.VIEW"), all("action", "name"))
-        assertEquals(setOf("android.intent.category.DEFAULT", "android.intent.category.BROWSABLE"), all("category", "name"))
-        assertEquals(setOf("https"), all("data", "scheme"))
-        assertEquals(setOf("intertune.app"), all("data", "host"))
-        // The share page, a room's invite (Listen together, 15 Nov 2026) and nothing else of the site. A pathPrefix
-        // of "/s" would take /sitemap.xml too, and any page named with an s, which the app would open on Home with
-        // nothing to show.
-        for (pattern in listOf("pathPattern", "pathAdvancedPattern", "pathSuffix")) {
-            assertTrue(pattern, all("data", pattern).isEmpty())
-        }
-        val paths = all("data", "path")
-        val prefixes = all("data", "pathPrefix")
-        fun claimed(path: String) = path in paths || prefixes.any { path.startsWith(it) }
-        assertEquals("a song's page and a room's invite, no other prefix", setOf("/s/v/", "/together/"), prefixes)
-        for (path in listOf("/s", "/s/", "/s/v/BSTsnWoslP4", "/together/7PQLAR9QKRPA")) assertTrue(path, claimed(path))
-        // the preview's picture of a song stays the browser's (and the chat app's)
-        for (path in listOf("/", "/wiki/", "/wiki/faq/", "/sitemap.xml", "/settings", "/s/icons/spotify.svg", "/404.html", "/releases/", "/s/card/BSTsnWoslP4.jpg", "/together")) {
-            assertFalse(path, claimed(path))
-        }
-        // And every page it takes, the app opens: the page with the song after the #, a song's own page by its id,
-        // a room by its code.
-        for (path in paths) assertNotNull(path, YouTubeLink.parse("https://intertune.app$path#v=BSTsnWoslP4"))
+        assertTrue(filters.isEmpty())
         assertNotNull(YouTubeLink.parse("https://intertune.app/s/v/BSTsnWoslP4"))
-        assertTrue(RoomCode.isInviteLink("https://intertune.app/together/7PQLAR9QKRPA"))
         assertNotNull(RoomCode.parse("https://intertune.app/together/7PQLAR9QKRPA"))
     }
+
 }

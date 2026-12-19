@@ -12,6 +12,8 @@ import android.content.Context
 import android.content.Intent
 import android.content.IntentFilter
 import android.content.pm.PackageInstaller
+import android.content.pm.PackageInfo
+import android.content.pm.PackageManager
 import android.os.Build
 import android.os.Handler
 import android.os.Looper
@@ -187,6 +189,7 @@ class UpdateInstaller @Inject constructor(
      * silently, on whatever connection was to hand.
      */
     fun download(url: String, expectedBytes: Long) {
+        if (DriveTuneReleaseSource.isInstalledVariant(context.packageName) && !DriveTuneReleaseSource.assetUrl(url)) return
         if (isDownloaded(expectedBytes)) return
         start(url, expectedBytes, installWhenDone = false)
     }
@@ -194,6 +197,10 @@ class UpdateInstaller @Inject constructor(
     /** Install what is already downloaded, or fetch it first if it is not. */
     fun installOrDownload(url: String, expectedBytes: Long) {
         if (isBusy) return
+        if (DriveTuneReleaseSource.isInstalledVariant(context.packageName) && !DriveTuneReleaseSource.assetUrl(url)) {
+            _state.value = State.Failed("Not a DriveTune release URL")
+            return
+        }
         // A session Android still holds is never dropped for a new one. Each tap used to start
         // over, and the abandon in commit() threw away the session Android might be installing and
         // opened a second window. A tap now brings back the window that is waiting, or, once
@@ -480,8 +487,25 @@ class UpdateInstaller @Inject constructor(
         }
     }
 
+    /** Reject malformed, foreign, downgraded or differently signed APKs before showing an install prompt. */
+    @Suppress("DEPRECATION")
+    private fun verifyDriveTuneApk(apk: File) {
+        val pm = context.packageManager
+        val flags = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) PackageManager.GET_SIGNING_CERTIFICATES else PackageManager.GET_SIGNATURES
+        val installed = pm.getPackageInfo(context.packageName, flags)
+        val candidate = requireNotNull(pm.getPackageArchiveInfo(apk.path, flags)) { "Invalid update APK" }
+        require(candidate.packageName == installed.packageName) { "Update has a different package name" }
+        require(PackageInfoCompat.getLongVersionCode(candidate) > PackageInfoCompat.getLongVersionCode(installed)) { "Update is not newer" }
+        fun signers(info: PackageInfo) = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
+            info.signingInfo?.apkContentsSigners?.toSet().orEmpty()
+        } else info.signatures?.toSet().orEmpty()
+        val expected = signers(installed)
+        require(expected.isNotEmpty() && expected == signers(candidate)) { "Update signing certificate does not match" }
+    }
+
     /** Streams the apk into a session and commits it. Android then asks for the confirmation. */
     private suspend fun commit(apk: File) = withContext(Dispatchers.IO) {
+        if (DriveTuneReleaseSource.isInstalledVariant(context.packageName)) verifyDriveTuneApk(apk)
         val installer = context.packageManager.packageInstaller
         // One install at a time. installOrDownload never comes here while Android may still act on
         // the session in hand, so this only clears one that ended, or whose window never came.

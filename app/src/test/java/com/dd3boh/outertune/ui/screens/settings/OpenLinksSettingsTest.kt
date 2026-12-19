@@ -121,8 +121,8 @@ class OpenLinksSettingsTest {
             }
         }
         // What the line promises is what the filters carry: YouTube Music and the share page's host.
-        assertTrue(english.getValue("open_links_description").let { "YouTube Music" in it && "intertune.app" in it })
-        assertTrue(french.getValue("open_links_description").let { "YouTube Music" in it && "intertune.app" in it })
+        assertTrue(english.getValue("open_links_description").let { "YouTube Music" in it && "intertune.app" !in it })
+        assertTrue(french.getValue("open_links_description").let { "YouTube Music" in it && "intertune.app" !in it })
     }
 
     @Test
@@ -148,8 +148,8 @@ class OpenLinksSettingsTest {
     @Test
     fun `each build names itself, so the title reads InterTune, InterTune Preview or InterTune Debug`() {
         fun name(folder: String) = Regex("""<string name="app_name">([^<]*)</string>""").find(File("src/$folder/res/values/app_name.xml").readText())!!.groupValues[1]
-        assertEquals("InterTune", name("main"))
-        assertEquals("InterTune Preview", name("preview"))
-        assertEquals("InterTune Debug", name("debug"))
+        assertEquals("DriveTune", name("main"))
+        assertEquals("DriveTune Preview", name("preview"))
+        assertEquals("DriveTune Debug", name("debug"))
     }
 }

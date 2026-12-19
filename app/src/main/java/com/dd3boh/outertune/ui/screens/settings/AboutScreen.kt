@@ -124,8 +124,8 @@ fun AboutScreen(
             .fillMaxWidth(),
         horizontalAlignment = Alignment.CenterHorizontally
     ) {
-        // A fork's build is not InterTune, and says so in place of InterTune's name and logo (FORKS.md).
-        if (BuiltInKeys.official) {
+        // DriveTune has its own name and original icon, separate from the upstream app.
+        run {
             Image(
                 painter = painterResource(R.drawable.launcher_monochrome),
                 contentDescription = null,
@@ -147,14 +147,6 @@ fun AboutScreen(
                     modifier = Modifier.padding(top = 8.dp, bottom = 4.dp)
                 )
             }
-        } else {
-            Text(
-                text = stringResource(R.string.unofficial_build),
-                style = MaterialTheme.typography.titleMedium,
-                color = MaterialTheme.colorScheme.error,
-                textAlign = TextAlign.Center,
-                modifier = Modifier.padding(horizontal = 24.dp, vertical = 8.dp)
-            )
         }
 
         Row(verticalAlignment = Alignment.CenterVertically) {
@@ -190,6 +182,19 @@ fun AboutScreen(
         }
 
         Spacer(Modifier.height(4.dp))
+
+        Text(
+            text = "Based on InterTune ${BuildConfig.UPSTREAM_VERSION_NAME} and OuterTune",
+            style = MaterialTheme.typography.bodyMedium,
+            textAlign = TextAlign.Center,
+            modifier = Modifier.padding(horizontal = 16.dp)
+        )
+        IconLabelButton(
+            text = "DriveTune · GitHub",
+            painter = painterResource(R.drawable.github),
+            onClick = { uriHandler.openUri("https://github.com/BaiWolf/DriveTune") },
+            modifier = Modifier.padding(vertical = 12.dp)
+        )
 
         if (BuiltInKeys.official) Row(
             horizontalArrangement = Arrangement.Center,

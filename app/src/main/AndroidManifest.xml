@@ -152,6 +152,7 @@
                 <category android:name="android.intent.category.BROWSABLE" />
 
                 <data android:scheme="intertune" />
+                <data android:scheme="drivetune" />
             </intent-filter>
 
             <!-- Play from search: "play X" from a voice assistant, a car or an automation app, with
@@ -206,28 +207,7 @@
             android:noHistory="true"
             android:taskAffinity=""
             android:theme="@android:style/Theme.NoDisplay">
-            <!-- The share page's links (intertune.app/s/#v=...), tapped in a chat or any other app, open
-                 here straight away once Android has checked intertune.app/.well-known/assetlinks.json,
-                 which names the app (verified domain by domain from Android 12). Without the app they
-                 stay the page. What to open is after the #, which a filter cannot see: YouTubeLink
-                 reads it. The page's two paths only, so the rest of the site stays in the browser: a
-                 pathPrefix of "/s" would take /sitemap.xml too. A song's page has its id in the path
-                 since the version after 0.12.6 (/s/v/<id>), so that chat apps can preview the song. -->
-            <intent-filter android:autoVerify="true">
-                <action android:name="android.intent.action.VIEW" />
-
-                <category android:name="android.intent.category.DEFAULT" />
-                <category android:name="android.intent.category.BROWSABLE" />
-
-                <data android:scheme="https" />
-                <data android:host="intertune.app" />
-                <data android:path="/s" />
-                <data android:path="/s/" />
-                <data android:pathPrefix="/s/v/" />
-                <!-- A listening room's invite (together/RoomCode.webLink), the link Share sends. -->
-                <data android:pathPrefix="/together/" />
-            </intent-filter>
-
+            <!-- DriveTune does not register the upstream maintainer's verified web domain. -->
             <!-- Youtube filter -->
             <intent-filter android:autoVerify="true">
                 <action android:name="android.intent.action.VIEW" />

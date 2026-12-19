@@ -7,7 +7,7 @@
         android:shortcutShortLabel="@string/shortcut_play_liked">
         <intent
             android:targetClass="com.dd3boh.outertune.MainActivity"
-            android:targetPackage="dev.skye.intertune.debug"
+            android:targetPackage="com.kugou.android.lite.debug"
             android:action="dev.skye.intertune.action.PLAY_LIKED" />
     </shortcut>
     <shortcut
@@ -17,7 +17,7 @@
         android:shortcutShortLabel="@string/search">
         <intent
             android:targetClass="com.dd3boh.outertune.MainActivity"
-            android:targetPackage="dev.skye.intertune.debug"
+            android:targetPackage="com.kugou.android.lite.debug"
             android:action="dev.skye.intertune.action.SEARCH" />
     </shortcut>
     <shortcut
@@ -27,7 +27,7 @@
         android:shortcutShortLabel="@string/songs">
         <intent
             android:targetClass="com.dd3boh.outertune.MainActivity"
-            android:targetPackage="dev.skye.intertune.debug"
+            android:targetPackage="com.kugou.android.lite.debug"
             android:action="dev.skye.intertune.action.SONGS" />
     </shortcut>
     <shortcut
@@ -37,7 +37,7 @@
         android:shortcutShortLabel="@string/albums">
         <intent
             android:targetClass="com.dd3boh.outertune.MainActivity"
-            android:targetPackage="dev.skye.intertune.debug"
+            android:targetPackage="com.kugou.android.lite.debug"
             android:action="dev.skye.intertune.action.ALBUMS" />
     </shortcut>
     <shortcut
@@ -47,7 +47,7 @@
         android:shortcutShortLabel="@string/playlists">
         <intent
             android:targetClass="com.dd3boh.outertune.MainActivity"
-            android:targetPackage="dev.skye.intertune.debug"
+            android:targetPackage="com.kugou.android.lite.debug"
             android:action="dev.skye.intertune.action.PLAYLISTS" />
     </shortcut>
 </shortcuts>

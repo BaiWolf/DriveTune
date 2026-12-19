@@ -297,7 +297,19 @@ object AddressBook {
             val official = BuiltInKeys.official
             val stamp = Stamp(if (official) taken else null, official)
             memo?.let { (was, addresses) -> if (was == stamp) return addresses }
-            val addresses = read(stamp.taken?.payload, builtInHere())
+            val addresses = if (official) read(stamp.taken?.payload, builtInHere()) else {
+                val repo = DriveTuneReleaseSource.REPOSITORY
+                builtInHere().copy(
+                    news = emptyList(), newsLastResort = emptyList(), book = emptyList(), bookLastResort = emptyList(),
+                    update = emptyList(), releasesApi = listOf(DriveTuneReleaseSource.API),
+                    donors = emptyList(), donorsReadme = emptyList(), report = emptyList(), count = "",
+                    community = emptyList(), donate = emptyList(),
+                    code = repo, releases = "$repo/releases", issues = "$repo/issues", forum = "$repo/issues",
+                    wiki = "$repo/wiki/", translate = "$repo/issues", mail = "",
+                    // Never generate a link that uses the upstream maintainer's service.
+                    share = "$repo/share/", room = "$repo/together/",
+                )
+            }
             memo = stamp to addresses
             return addresses
         }

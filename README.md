@@ -28,7 +28,7 @@ The initial compatibility approach was tested on Xiaomi 15 / CarWith 4.0.25 with
 
 ## Maintenance
 
-The `carwith` branch tracks stable upstream tags, not upstream development branches. A GitHub Action checks for newly published official stable releases daily, opens an update PR when needed, and leaves merging to the maintainer. A merge or push to `carwith` builds the unsigned Core APK and runs update-source tests. A separate signing job validates the package and signs it before releasing and attaching its checksum. For a fork-only release, increment `driveTuneRevision` in `app/build.gradle.kts` (0–99 per upstream version). No maintainer signing key is committed.
+The `carwith` branch tracks stable upstream tags, not upstream development branches. A GitHub Action checks for newly published official stable releases daily, prepares a synchronization branch and opens a reminder issue with a link to create the update PR. The maintainer opens, reviews and merges the PR; the workflow has no approval or merge permission. A merge or push to `carwith` builds the unsigned Core APK and runs update-source tests. A separate signing job validates the package and signs it before releasing and attaching its checksum. For a fork-only release, increment `driveTuneRevision` in `app/build.gradle.kts` (0–99 per upstream version). No maintainer signing key is committed.
 
 ## Build from source
 

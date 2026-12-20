@@ -1,0 +1,11 @@
+// The upstream submodules still pin an NDK r29 preview. Use the stable r29 SDK
+// on the fork without modifying either upstream submodule checkout.
+subprojects { p ->
+    if (p.name in ['taglib', 'ffMetadataEx']) {
+        p.plugins.withId('com.android.library') {
+            p.extensions.getByName('androidComponents').finalizeDsl { dsl ->
+                dsl.ndkVersion = '29.0.14206865'
+            }
+        }
+    }
+}

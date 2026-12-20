@@ -34,3 +34,5 @@ subprojects {
         }
     }
 }
+
+apply(from = "gradle/drivetune-native.gradle")

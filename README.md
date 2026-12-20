@@ -32,7 +32,7 @@ The `carwith` branch tracks stable upstream tags, not upstream development branc
 
 ## Build from source
 
-Clone including submodules, use JDK 21 and Android SDK 36, including NDK `29.0.13113456` and CMake `3.31.6`:
+Clone including submodules, use JDK 21 and Android SDK 36, including stable NDK `29.0.14206865` and CMake `3.31.6` (the fork overrides the upstream r29 preview NDK pin without changing submodule commits):
 
 ```sh
 git clone --recurse-submodules https://github.com/BaiWolf/DriveTune.git

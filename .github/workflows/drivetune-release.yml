@@ -30,7 +30,7 @@ jobs:
       - name: Install Android SDK components
         run: |
           sdk="${ANDROID_HOME:-${ANDROID_SDK_ROOT:-/usr/local/lib/android/sdk}}"
-          "$sdk/cmdline-tools/latest/bin/sdkmanager" --channel=3 --install "platforms;android-36" "build-tools;36.0.0" "ndk;29.0.13113456" "cmake;3.31.6"
+          "$sdk/cmdline-tools/latest/bin/sdkmanager" --install "platforms;android-36" "build-tools;36.0.0" "ndk;29.0.14206865" "cmake;3.31.6"
           echo "ANDROID_HOME=$sdk" >> "$GITHUB_ENV"
       - name: Build unsigned core APK and test update source
         run: |

@@ -28,7 +28,7 @@ The initial compatibility approach was tested on Xiaomi 15 / CarWith 4.0.25 with
 
 ## Maintenance
 
-The `carwith` branch tracks stable upstream tags, not upstream development branches. A GitHub Action checks for newly published official stable releases daily, prepares a synchronization branch and opens a reminder issue with a link to create the update PR. The maintainer opens, reviews and merges the PR; the workflow has no approval or merge permission. A merge or push to `carwith` builds the unsigned Core APK and runs update-source tests. A separate signing job validates the package and signs it before releasing and attaching its checksum. For a fork-only release, increment `driveTuneRevision` in `app/build.gradle.kts` (0–99 per upstream version). No maintainer signing key is committed.
+The `carwith` branch tracks stable upstream tags, not upstream development branches. A GitHub Action checks for newly published official stable releases daily, prepares a synchronization branch and opens a reminder issue with a link to create the update PR. The maintainer opens, reviews and merges the PR; the workflow has no approval or merge permission. A merge or push to `carwith` builds the unsigned Core APK and runs update-source tests. A separate signing job validates the package and signs it before releasing and attaching its checksum. For a fork-only release, increment the revision for the current upstream code in [gradle/drivetune-version.gradle](gradle/drivetune-version.gradle) (0–99 per upstream version). No maintainer signing key is committed.
 
 ## Build from source
 
@@ -45,3 +45,9 @@ A locally built unsigned APK must be signed before installation. Only APKs signe
 ## Support and licence
 
 Please use this fork's [issue tracker](https://github.com/BaiWolf/DriveTune/issues) for problems with the compatibility build. Do not report fork-specific problems to InterTune, KuGou or Xiaomi. DriveTune does not use InterTune's own update, poll, donor or report services. Its source, including all upstream copyright and license notices, is provided under [GPL-3.0](LICENSE). Many thanks to the upstream projects and contributors.
+
+## Syncing a stable version
+
+Check the update issue or run **Check InterTune stable releases** manually. Create a PR with base `carwith` and head `upstream-sync/v…`. Use **Create a merge commit**, not squash or rebase: the daily check looks for the original upstream commit in the history. If there are conflicts, merge the two histories on the synchronization branch and review before merging the PR. Only `carwith` is signed and published; PR builds are unsigned.
+
+Keep the upstream versionCode and versionName in the app module as provided by upstream. The separate version script calculates the public version and preserves the upstream values in BuildConfig. Upstream code 108 maps to 6.0.108.1 (80801); a fork-only revision can be configured independently for code 108 without affecting code 109.

@@ -1,0 +1,19 @@
+// Read upstream's untouched defaultConfig once, after the Android DSL is complete.
+// Fork-only hotfixes: add e.g. 108: 2 here. A new upstream code starts at revision 1.
+def revisions = [:]
+
+project(':app').plugins.withId('com.android.application') {
+    project(':app').extensions.getByName('androidComponents').finalizeDsl { dsl ->
+        def config = dsl.defaultConfig
+        int upstreamCode = Objects.requireNonNull(config.versionCode)
+        String upstreamName = Objects.requireNonNull(config.versionName)
+        int revision = revisions.getOrDefault(upstreamCode, 1)
+        if (revision < 0 || revision > 99 || upstreamCode < 1 || upstreamCode > 20999299) {
+            throw new GradleException('Invalid DriveTune revision or upstream versionCode')
+        }
+        config.versionCode = 70000 + upstreamCode * 100 + revision
+        config.versionName = "6.0.${upstreamCode}.${revision}".toString()
+        config.buildConfigField('int', 'UPSTREAM_VERSION_CODE', upstreamCode.toString())
+        config.buildConfigField('String', 'UPSTREAM_VERSION_NAME', groovy.json.JsonOutput.toJson(upstreamName))
+    }
+}

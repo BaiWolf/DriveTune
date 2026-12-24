@@ -10,6 +10,7 @@
 package com.dd3boh.outertune.playback
 
 import kotlin.math.abs
+import kotlinx.coroutines.flow.filterNotNull
 import kotlinx.coroutines.withTimeoutOrNull
 import kotlinx.coroutines.flow.drop
 import com.dd3boh.outertune.models.blockedArtists
@@ -276,6 +277,7 @@ import com.dd3boh.outertune.utils.LastFmSimilar
 import com.dd3boh.outertune.utils.similarSourceOf
 import com.dd3boh.outertune.utils.SyncUtils
 import com.dd3boh.outertune.utils.FailureMemo
+import com.dd3boh.outertune.utils.ProxyRefusal
 import com.dd3boh.outertune.utils.Throttle
 import com.dd3boh.outertune.utils.codecsOrEmpty
 import com.dd3boh.outertune.utils.contentLengthOrZero
@@ -797,6 +799,9 @@ class MusicService : MediaLibraryService(),
      */
     private var carConnected = false
 
+    /** [carConnected] for Start playing when the app opens, which waits for one or the other ([resumeOnLaunchIfAsked]). */
+    private val carHere = MutableStateFlow(false)
+
     /** Let other apps play at the same time (ShareAudioFocusKey), as last read. */
     private var sharesFocus = false
     private val carType by lazy { androidx.car.app.connection.CarConnection(this).type }
@@ -804,6 +809,7 @@ class MusicService : MediaLibraryService(),
         val now = type != androidx.car.app.connection.CarConnection.CONNECTION_TYPE_NOT_CONNECTED
         if (now != carConnected) {
             carConnected = now
+            carHere.value = now
             if (::exoPlayer.isInitialized) applyAudioFocus()
         }
         // The driver's row of buttons is the held-back car rework's alone.
@@ -3772,18 +3778,28 @@ class MusicService : MediaLibraryService(),
         // All of it on the main thread. ExoPlayer means that about every access, not only the
         // mutating ones, and reading mediaItemCount from the offload scope took the whole service
         // down on the first attempt at this.
-        withContext(Dispatchers.Main) {
+        // On the service's scope, whose thread that is, so that the wait below ends with the service.
+        scope.launch {
+            // The app opened, as the switch says, or a car connected: never only because this service began, which Android
+            // sees to by itself after a restart of the phone (StartWithApp).
+            if (!StartWithApp.opened.value && !carHere.value) Log.i(TAG, "Resume on launch asked for, and the app is not open: the queue waits for it")
+            val starts = combine(StartWithApp.opened, carHere, playingNow) { app, car, playing -> StartWithApp.starts(app, car, playing) }
+                .filterNotNull().first()
+            if (!starts) return@launch
+
             // initQueue restores QueueBoard and stops there. Nothing pushes the songs into the
             // player on a cold start, so waiting for them was the second wrong guess: fifteen
             // seconds passed and the player was still empty, because normally it is the UI that
             // asks for the queue when somebody presses play. Load it here instead.
             if (activePlayer.mediaItemCount == 0) {
+                // From its first song when it had played to its end, as every Play starts it (playSavedQueue).
+                queueBoard.startOverIfEnded()
                 val loaded = queueBoard.setCurrQueue(shouldResume = true)
                 if (loaded == null || activePlayer.mediaItemCount == 0) {
                     Log.i(TAG, "Resume on launch asked for, but there is no queue to restore")
-                    return@withContext
+                    return@launch
                 }
-                Log.i(TAG, "Restored '${loaded.title}' for resume on launch")
+                Log.i(TAG, "Restored queue ${loaded.id} for resume on launch")
             }
 
             // prepare() before play(). setMediaItems leaves ExoPlayer in IDLE and play() only
@@ -3793,7 +3809,7 @@ class MusicService : MediaLibraryService(),
             Log.i(TAG, "Resuming playback on launch")
             activePlayer.prepare()
             activePlayer.play()
-        }
+        }.join()
     }
 
     /**
@@ -3907,9 +3923,9 @@ class MusicService : MediaLibraryService(),
 // Audio playback
 
     /**
-     * The phone's low-power audio path (offload) in Saver, or wherever the developer's switch asks
-     * for it, while nothing needs the app's own path (BatteryUse.offload). The low-power path skips
-     * the app's processing altogether, so spatial audio, the equalizer, skip silence and another
+     * The phone's low-power audio path (offload) wherever the developer's switch asks for it (and in
+     * Saver, while BatteryUse.SAVER_OFFLOADS), while nothing needs the app's own path
+     * (BatteryUse.offload). The low-power path skips the app's processing altogether, so spatial audio, the equalizer, skip silence and another
      * speed or pitch would do nothing under it, and it lets this thread sleep for most of a song,
      * so a fade between songs or a sleep timer's countdown would stall. Called on the main thread
      * whenever any of them, the switch or Battery use changes; media3 does nothing when the answer
@@ -3921,7 +3937,7 @@ class MusicService : MediaLibraryService(),
             exoPlayer.playbackParameters != PlaybackParameters.DEFAULT || sleepTimer.isActive ||
             (Unreleased.AUTOMIX && automix?.enabled == true)
         val outputSafe = SoundRoute.offloadSafe(this)
-        if (outputSafe != lastOutputSafe) {
+        if (BatteryUse.SAVER_OFFLOADS && outputSafe != lastOutputSafe) {
             lastOutputSafe = outputSafe
             Log.i(TAG, if (outputSafe) "OUTPUTS: no USB or other digital cable, Saver may use the low-power path" else "OUTPUTS: USB or another digital cable connected, Saver keeps the app's own path")
         }
@@ -4390,8 +4406,9 @@ class MusicService : MediaLibraryService(),
 
                     // A song counted as downloaded comes here only when the phone has not got what the
                     // player asked for: said so, not "No network connection", which was true and told
-                    // nothing (#179). Still a network failure, so the network is waited for as before.
-                    is ConnectException, is UnknownHostException -> if (downloadUtil.isDownloaded(mediaId)) PlaybackException(
+                    // nothing (#179). Still a network failure, so the network is waited for as before. And one whose
+                    // download the scan found not to be all there, which no longer counts as downloaded (#496).
+                    is ConnectException, is UnknownHostException -> if (downloadUtil.isDownloaded(mediaId) || downloadUtil.isNotWhole(mediaId)) PlaybackException(
                         getString(R.string.err_download_not_on_phone),
                         downloadNotOnPhone(mediaId, position, throwable, said),
                         PlaybackException.ERROR_CODE_IO_NETWORK_CONNECTION_FAILED
@@ -4819,15 +4836,17 @@ class MusicService : MediaLibraryService(),
                         .setAudioTrackBufferSizeProvider(outputBufferSize)
                         .setAudioProcessorChain(
                             withAutomix(
-                                DefaultAudioSink.DefaultAudioProcessorChain(
-                                    // Upmix last: gain works on the two channels it was written for,
-                                    // and anything derived from them is derived from the gained
-                                    // result rather than being gained separately. Only one of the two
-                                    // spatial stages is ever on. The equalizer comes straight after the
-                                    // gain, so spatial audio is handed the curve the listener chose.
-                                    arrayOf(gainProcessor, equalizerProcessor, binauralProcessor, spatialUpmixProcessor),
-                                    quietSilenceSkipper(),
-                                    SonicAudioProcessor()
+                                SonicEndsOnce(
+                                    DefaultAudioSink.DefaultAudioProcessorChain(
+                                        // Upmix last: gain works on the two channels it was written for,
+                                        // and anything derived from them is derived from the gained
+                                        // result rather than being gained separately. Only one of the two
+                                        // spatial stages is ever on. The equalizer comes straight after the
+                                        // gain, so spatial audio is handed the curve the listener chose.
+                                        arrayOf(gainProcessor, equalizerProcessor, binauralProcessor, spatialUpmixProcessor),
+                                        quietSilenceSkipper(),
+                                        SonicAudioProcessor()
+                                    )
                                 )
                             )
                         )
@@ -4862,15 +4881,17 @@ class MusicService : MediaLibraryService(),
                         .setAudioTrackBufferSizeProvider(outputBufferSize)
                         .setAudioProcessorChain(
                             withAutomix(
-                                DefaultAudioSink.DefaultAudioProcessorChain(
-                                    // Upmix last: gain works on the two channels it was written for,
-                                    // and anything derived from them is derived from the gained
-                                    // result rather than being gained separately. Only one of the two
-                                    // spatial stages is ever on. The equalizer comes straight after the
-                                    // gain, so spatial audio is handed the curve the listener chose.
-                                    arrayOf(gainProcessor, equalizerProcessor, binauralProcessor, spatialUpmixProcessor),
-                                    quietSilenceSkipper(),
-                                    SonicAudioProcessor()
+                                SonicEndsOnce(
+                                    DefaultAudioSink.DefaultAudioProcessorChain(
+                                        // Upmix last: gain works on the two channels it was written for,
+                                        // and anything derived from them is derived from the gained
+                                        // result rather than being gained separately. Only one of the two
+                                        // spatial stages is ever on. The equalizer comes straight after the
+                                        // gain, so spatial audio is handed the curve the listener chose.
+                                        arrayOf(gainProcessor, equalizerProcessor, binauralProcessor, spatialUpmixProcessor),
+                                        quietSilenceSkipper(),
+                                        SonicAudioProcessor()
+                                    )
                                 )
                             )
                         )
@@ -5965,8 +5986,9 @@ class MusicService : MediaLibraryService(),
             // as the listener skipping the song that failed.
             skippingOnError = true
             activePlayer.seekTo(nextWindowIndex, C.TIME_UNSET)
+            // It plays on only if it was playing, as passOverGone's: an error leaves playWhenReady as it was, and play()
+            // here started the next song aloud over a pause (a skip while paused, the saved queue shown to a car).
             activePlayer.prepare()
-            activePlayer.play()
 
             Toaster.show(this@MusicService, getString(R.string.err_play_next_on_error), Toast.LENGTH_SHORT)
             return
@@ -6291,7 +6313,11 @@ class MusicService : MediaLibraryService(),
                     return
                 }
                 gaveUp = true
-                noteGivenUp(failedId, recoveryBudget.takenFor(failedId, now), "no answer from YouTube's servers")
+                // A proxy that turned every try away is named: "no answer from YouTube's servers"
+                // sent the reading of #357's report after YouTube and Tor, where the proxy itself
+                // had answered 501. See ProxyRefusal.
+                val why = if (ProxyRefusal.isIt(error)) "the proxy turned the connection away" else "no answer from YouTube's servers"
+                noteGivenUp(failedId, recoveryBudget.takenFor(failedId, now), why)
             }
         }
 
@@ -8255,6 +8281,15 @@ class MusicService : MediaLibraryService(),
         }
     }
 
+    /** The player's notification was last asked for in the foreground ([sayForeground]). */
+    private var notificationInForeground = false
+
+    /** A step for Report a problem each time the player's notification begins to be asked for in the foreground. */
+    private fun sayForeground(asked: Boolean) {
+        if (asked && !notificationInForeground) ReportTrail.thisRun.inForeground(ReportTrail.Service.PLAYER)
+        notificationInForeground = asked
+    }
+
     override fun onUpdateNotification(
         session: MediaSession,
         startInForegroundRequired: Boolean,
@@ -8268,6 +8303,7 @@ class MusicService : MediaLibraryService(),
         if (startInForegroundRequired || activePlayer.isPlaying || isCasting || !dataStore.get(KeepAliveKey, false)) {
             // media3 sends its own service a start with nothing in it as it goes into the foreground: see settleStartSelf.
             if (startInForegroundRequired || isCasting) foregroundAsked = true
+            sayForeground(startInForegroundRequired || isCasting)
             super.onUpdateNotification(session, startInForegroundRequired || isCasting)
         }
     }
@@ -8352,7 +8388,9 @@ class MusicService : MediaLibraryService(),
         else if (MediaButtonStart.isStartSelf(intent)) settleStartSelf(startId)
         // Only the start the service was created for began with the process.
         firstStart = false
-        return super.onStartCommand(intent, flags, startId)
+        // Up to Android 11 a headset's key comes straight here with the app closed, never through the receiver: the hook
+        // of a wired one is handed on as play/pause here too, or media3 drops it and nothing plays.
+        return super.onStartCommand(ResumingMediaButtonReceiver.handedOn(intent), flags, startId)
     }
 
     private fun mixTrial(commands: String) {

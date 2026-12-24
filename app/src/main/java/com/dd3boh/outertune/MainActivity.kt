@@ -215,6 +215,7 @@ import com.dd3boh.outertune.playback.DownloadsShortcut
 import com.dd3boh.outertune.playback.MediaControllerViewModel
 import com.dd3boh.outertune.playback.MusicService
 import com.dd3boh.outertune.playback.PlayerConnection
+import com.dd3boh.outertune.playback.StartWithApp
 import com.dd3boh.outertune.search.SystemSearch
 import com.dd3boh.outertune.utils.YouTubeLink
 import com.dd3boh.outertune.ui.dialog.RoomLeaveToPlay
@@ -424,6 +425,15 @@ internal fun freshLaunch(hadSavedInstanceState: Boolean, flags: Int): Boolean =
     !hadSavedInstanceState && (flags and Intent.FLAG_ACTIVITY_LAUNCHED_FROM_HISTORY) == 0
 
 /**
+ * Whether the app is opened for something of [action]'s own that the last queue is not to start under: Play liked songs,
+ * "play X", a song tapped on the widget, or song recognition listening to the room. Only for a launch made for it
+ * ([fresh]): opened again from recents or restored, it brings nothing.
+ */
+internal fun opensForItsOwn(action: String?, fresh: Boolean): Boolean = fresh && action in setOf(
+    MainActivity.ACTION_PLAY_LIKED, WidgetCommands.ACTION_PLAY_SONG, MediaStore.INTENT_ACTION_MEDIA_PLAY_FROM_SEARCH, RecognitionShortcut.ACTION,
+)
+
+/**
  * Whether the launch intent's widget song is still owed: true only for a fresh launch whose
  * action is the widget's ACTION_PLAY_SONG intent. See [freshLaunch].
  */
@@ -571,6 +581,9 @@ class MainActivity : ComponentActivity() {
 
     private var playerConnection by mutableStateOf<PlayerConnection?>(null)
 
+    /** The launch under way is for something of its own ([opensForItsOwn]): its start is not the app opening (StartWithApp). */
+    private var bringsItsOwn = false
+
     private val pendingWidgetTap: PendingWidgetTap by viewModels()
 
     private val pendingLink: PendingLink by viewModels()
@@ -694,7 +707,7 @@ class MainActivity : ComponentActivity() {
                     // with an error: that was "No results found" too.
                     val found = try {
                         val result = browser.getSearchResult(query, 0, 1, null).await()
-                        if (result.resultCode == LibraryResult.RESULT_SUCCESS) result.value?.size ?: 0 else null
+                        if (result.resultCode == LibraryResult.RESULT_SUCCESS) songsFound(result.value.orEmpty()) else null
                     } catch (e: CancellationException) {
                         throw e
                     } catch (e: Exception) {
@@ -750,6 +763,10 @@ class MainActivity : ComponentActivity() {
     // can be missed while the app is in the background, so it is read again whenever the app is seen.
     override fun onStart() {
         super.onStart()
+        // The app opening, for Start playing when the app opens: said before the player is asked for (MediaControllerViewModel
+        // hears of the start after this), and not when it opens for something of its own, whose music the last queue used to
+        // start ahead of for a moment, or whose listen it broke off.
+        if (bringsItsOwn) bringsItsOwn = false else StartWithApp.opened.value = true
         PhoneBatterySaver.read(this)
     }
 
@@ -876,6 +893,7 @@ class MainActivity : ComponentActivity() {
         if (DownloadsShortcut.owed(intent?.action, savedInstanceState != null, intent?.flags ?: 0)) {
             pendingDownloads.asked = true
         }
+        bringsItsOwn = opensForItsOwn(intent?.action, freshLaunch(savedInstanceState != null, intent?.flags ?: 0))
         lifecycle.addObserver(controllerViewModel)
         controllerViewModel.addControllerCallback(lifecycle) { controller, _ ->
             // A controller comes again with every unlock: the connection made for the last one stops
@@ -3089,6 +3107,16 @@ internal fun newIntentLink(action: String?, data: String?, text: String?): Strin
  */
 internal fun searchToPlay(action: String?, hasData: Boolean, query: String?): String? =
     if (action == MediaStore.INTENT_ACTION_MEDIA_PLAY_FROM_SEARCH && !hasData) query?.trim().orEmpty() else null
+
+/**
+ * How many songs the session's [answer] to a search holds, or null when all it holds is the row that says YouTube Music gave
+ * nothing and searches again (MediaLibrarySessionCallback.searchAgainRow), which is there for a car to show. It was counted as
+ * a song found: "play X" with no connection, or with YouTube refusing the search, then started whatever had played last.
+ */
+internal fun songsFound(answer: List<MediaItem>): Int? {
+    val songs = answer.count { it.mediaMetadata.isPlayable == true }
+    return songs.takeIf { it > 0 || answer.isEmpty() }
+}
 
 /** What a "play X" search came to: something to play, an answer with nothing in it, or no answer at all. */
 internal enum class PlaySearch { PLAY, NOTHING, FAILED }

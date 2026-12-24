@@ -58,19 +58,8 @@ android {
         applicationId = "com.kugou.android.lite"
         minSdk = 24
         targetSdk = 36
-        versionCode = 107
-        versionName = "0.13.6"
-        // Keep the two upstream values above unchanged when syncing releases. The Android
-        // version belongs to this fork, must exceed the installed CarWith test (53099), and
-        // must increase even for a fork-only hotfix. The upstream version remains visible.
-        val upstreamCode = requireNotNull(versionCode)
-        val upstreamName = requireNotNull(versionName)
-        val driveTuneRevision = 1 // 0..99 revisions for this upstream version
-        require(driveTuneRevision in 0..99)
-        versionCode = 70_000 + upstreamCode * 100 + driveTuneRevision
-        versionName = "6.0.$upstreamCode.$driveTuneRevision"
-        buildConfigField("int", "UPSTREAM_VERSION_CODE", upstreamCode.toString())
-        buildConfigField("String", "UPSTREAM_VERSION_NAME", "\"$upstreamName\"")
+        versionCode = 108
+        versionName = "0.13.7"
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
 
         // Obfuscated, not encrypted, and the difference matters. Anything the app can read, so

@@ -6,24 +6,54 @@
 
 package com.dd3boh.outertune.utils
 
+import androidx.datastore.preferences.core.MutablePreferences
 import androidx.datastore.preferences.core.PreferenceDataStoreFactory
 import androidx.datastore.preferences.core.Preferences
 import androidx.datastore.preferences.core.edit
 import com.dd3boh.outertune.constants.AccountChannelHandleKey
 import com.dd3boh.outertune.constants.AccountEmailKey
 import com.dd3boh.outertune.constants.AccountNameKey
+import com.dd3boh.outertune.constants.CachedPollsJsonKey
 import com.dd3boh.outertune.constants.DataSyncIdKey
+import com.dd3boh.outertune.constants.DonorsCacheKey
 import com.dd3boh.outertune.constants.InnerTubeCookieKey
+import com.dd3boh.outertune.constants.KeptAddressesKey
+import com.dd3boh.outertune.constants.KeptDonorsKey
+import com.dd3boh.outertune.constants.KeptNewsKey
+import com.dd3boh.outertune.constants.KeptUpdateKey
+import com.dd3boh.outertune.constants.KeptWithdrawalKey
+import com.dd3boh.outertune.constants.LastAssetSizeKey
+import com.dd3boh.outertune.constants.LastChangelogKey
+import com.dd3boh.outertune.constants.LastDownloadUrlKey
 import com.dd3boh.outertune.constants.LastFmSessionKey
 import com.dd3boh.outertune.constants.LastFmUsernameKey
+import com.dd3boh.outertune.constants.LastNotifiedUpdateCodeKey
+import com.dd3boh.outertune.constants.LastPollFetchKey
+import com.dd3boh.outertune.constants.LastReleaseUrlKey
+import com.dd3boh.outertune.constants.LastUpdateCheckKey
+import com.dd3boh.outertune.constants.LastVersionCodeKey
+import com.dd3boh.outertune.constants.LastVersionKey
 import com.dd3boh.outertune.constants.ListenBrainzTokenKey
 import com.dd3boh.outertune.constants.ListenBrainzUserKey
+import com.dd3boh.outertune.constants.PollFetchVersionKey
+import com.dd3boh.outertune.constants.RevokedSigningKeysKey
+import com.dd3boh.outertune.constants.SignedAddressesKey
+import com.dd3boh.outertune.constants.SignedAddressesKeyIdKey
+import com.dd3boh.outertune.constants.SignedAddressesSeqKey
+import com.dd3boh.outertune.constants.SignedDonorsSeqKey
+import com.dd3boh.outertune.constants.SignedNewsKey
+import com.dd3boh.outertune.constants.SignedNewsSeqKey
+import com.dd3boh.outertune.constants.SignedUpdateSeqKey
+import com.dd3boh.outertune.constants.UpdateAvailableKey
+import com.dd3boh.outertune.constants.UpdateSnoozeUntilKey
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.flow.first
 import java.io.File
+import java.io.FileOutputStream
+import java.io.IOException
 import java.util.UUID
 
 /**
@@ -80,6 +110,43 @@ object SignIns {
 }
 
 /**
+ * What belongs to this phone and not to a backup: the address book, the news, the donors, the newest version found, when it
+ * last asked for each, and what it has said of that version (the one notified of, and when to remind of it). The phone
+ * keeps its own, and a new phone asks for its own at its first check.
+ *
+ * The signed documents ([SIGNED]) may come with a backup, to a phone that has none: a new phone then finds InterTune where
+ * the old one last did.
+ */
+object TakenByThisPhone {
+    /** The signed documents (KeptDocuments). */
+    val SIGNED: List<Preferences.Key<String>> = listOf(KeptNewsKey, KeptAddressesKey, KeptUpdateKey, KeptDonorsKey, KeptWithdrawalKey)
+
+    /** This phone's own marks, and what was kept in [SIGNED]'s place before. */
+    val OWN: List<Preferences.Key<*>> = listOf(
+        LastPollFetchKey, PollFetchVersionKey, CachedPollsJsonKey, DonorsCacheKey,
+        UpdateAvailableKey, LastVersionKey, LastVersionCodeKey, LastReleaseUrlKey, LastDownloadUrlKey, LastAssetSizeKey,
+        LastChangelogKey, LastUpdateCheckKey, UpdateSnoozeUntilKey, LastNotifiedUpdateCodeKey,
+        SignedAddressesKey, SignedAddressesKeyIdKey, SignedAddressesSeqKey, SignedNewsKey, SignedNewsSeqKey,
+        SignedDonorsSeqKey, SignedUpdateSeqKey, RevokedSigningKeysKey,
+    )
+
+    /**
+     * A restored backup's settings with this phone's own in place of the backup's: of [OWN], none where the phone has none;
+     * of [SIGNED], the backup's then.
+     */
+    fun keptOver(restored: Preferences, current: Preferences): Preferences =
+        restored.toMutablePreferences().apply {
+            OWN.forEach { phones(it, current, orNone = true) }
+            SIGNED.forEach { phones(it, current, orNone = false) }
+        }.toPreferences()
+
+    private fun <T> MutablePreferences.phones(key: Preferences.Key<T>, phone: Preferences, orNone: Boolean) {
+        val value = phone[key]
+        if (value != null) this[key] = value else if (orNone) remove(key)
+    }
+}
+
+/**
  * A settings file's bytes, read and written by DataStore itself through a file of its own, so that
  * a backup can hold the settings without their sign-ins and a restore can put the phone's back.
  */
@@ -91,6 +158,24 @@ object SettingsFile {
 
     suspend fun decode(bytes: ByteArray, dir: File): Preferences = withStore(dir, bytes) { store, _ ->
         store.data.first()
+    }
+
+    /**
+     * Puts [bytes] in the place of [file] in one step: written beside it and on the disk before the name changes, so that a
+     * phone that is full, or that goes off on the way, keeps the settings it had. [open] is there for the test of a full one.
+     */
+    fun replace(file: File, bytes: ByteArray, open: (File) -> FileOutputStream = ::FileOutputStream) {
+        // Under a name of its own: DataStore writes its changes beside the file too, as .tmp.
+        val beside = File(file.path + ".restored")
+        try {
+            open(beside).use {
+                it.write(bytes)
+                it.fd.sync()
+            }
+            if (!beside.renameTo(file)) throw IOException("Could not move ${beside.name} to ${file.name}")
+        } finally {
+            beside.delete()
+        }
     }
 
     // A new file every time: DataStore refuses two stores on one file in a process.

@@ -16,7 +16,7 @@ class PrepareDriveTuneIcon {
         return t*t*(3-2*t);
     }
     static int color(int argb, int channel) { return (argb >>> (channel*8)) & 255; }
-    static int greenGap(int rgb) { return color(rgb,1)-color(rgb,2); }
+    static int redGap(int rgb) { return color(rgb,2)-max(color(rgb,1),color(rgb,0)); }
     static BufferedImage canvas(int n) { return new BufferedImage(n,n,BufferedImage.TYPE_INT_ARGB); }
     static void save(BufferedImage image, String path) throws IOException {
         File file = new File(path);
@@ -41,8 +41,8 @@ class PrepareDriveTuneIcon {
         if (original.getWidth()!=2048 || original.getHeight()!=2048)
             throw new IllegalArgumentException("Expected the original 2048 x 2048 artwork");
         BufferedImage tile = canvas(SIDE);
-        // Trace just the first solid green edge on each ray. A smoothed, single closed
-        // contour excludes the white canvas, JPEG noise, and external grey/green shadows.
+        // Trace just the first solid red edge on each ray. A smoothed, single closed
+        // contour excludes the white canvas, JPEG noise, and external grey/red shadows.
         int rays = 4096;
         double[] edge = new double[rays], clean = new double[rays];
         for(int i=0;i<rays;i++){
@@ -50,9 +50,9 @@ class PrepareDriveTuneIcon {
             double dx=cos(theta), dy=sin(theta);
             for(int r=870;r>=588;r--) {
                 int c=original.getRGB((int)(1024+r*dx),(int)(1024+r*dy));
-                if(greenGap(c)>50 && color(c,1)-color(c,0)>28) { edge[i]=r;break; }
+                if(redGap(c)>110) { edge[i]=r;break; }
             }
-            if(edge[i]==0) throw new IOException("No solid green edge detected");
+            if(edge[i]==0) throw new IOException("No solid red edge detected");
         }
         for(int i=0;i<rays;i++){
             double sum=0;
@@ -78,7 +78,7 @@ class PrepareDriveTuneIcon {
         }
         return result;
     }
-    // Smooth green plate sampled from the four unobstructed corners of the supplied tile.
+    // Smooth red plate sampled from the four unobstructed corners of the supplied tile.
     static int plate(BufferedImage tile, double u, double v) {
         int rgb=0xff000000;
         double x = min(1,max(0,(u-.11)/.78)), y=min(1,max(0,(v-.11)/.78));
@@ -93,12 +93,12 @@ class PrepareDriveTuneIcon {
         BufferedImage bg=canvas(LAYER), fg=canvas(LAYER), mono=canvas(LAYER);
         BufferedImage face=resize(tile,294);
         // Separate the light relief at full resolution, before resampling its edge.
-        // The green shadow is visible only in the colour layer, never in themed icons.
+        // The red shadow is visible only in the colour layer, never in themed icons.
         BufferedImage relief=canvas(SIDE);
         for (int y=0;y<SIDE;y++) for(int x=0;x<SIDE;x++) {
             if(hypot(x+.5-SIDE/2.,y+.5-SIDE/2.)>SIDE*.385) continue;
             int c=tile.getRGB(x,y);
-            int a=(int)round(255*smooth(162,205,min(color(c,2),color(c,0))));
+            int a=(int)round(255*smooth(128,165,min(color(c,1),color(c,0))));
             if(a>0) relief.setRGB(x,y,(a<<24)|0xffffff);
         }
         BufferedImage mark=resize(relief,face.getWidth());
@@ -139,7 +139,7 @@ class PrepareDriveTuneIcon {
         }
         if(pieces!=3) throw new IllegalStateException("Expected a note and two arcs");
         // The shaded area belongs to the raised glyph, not to the rectangular source.
-        // Recover only its darkening relative to the green plate, leaving no green halo.
+        // Recover only its darkening relative to the red plate, leaving no red halo.
         for(int i=0;i<distance.length;i++) {
             if(i%LAYER!=0) distance[i]=min(distance[i],1+distance[i-1]);
             if(i>=LAYER) distance[i]=min(distance[i],1+distance[i-LAYER]);
@@ -151,12 +151,12 @@ class PrepareDriveTuneIcon {
             int x=i%LAYER, y=i/LAYER;
             int c=face.getRGB(x-pad,y-pad);
             int a=mono.getRGB(x,y)>>>24;
-            int surface=color(bg.getRGB(x,y),1);
-            int shadow=(int)round(255*max(0,surface-color(c,1)-5.0)/surface *
+            int surface=color(bg.getRGB(x,y),2);
+            int shadow=(int)round(255*max(0,surface-color(c,2)-5.0)/surface *
                     (1-smooth(6,26,distance[i])));
             if (a==0 && shadow==0) continue;
-            // Remove green contamination in semi-transparent note pixels. In the
-            // interior retain the original white/ivory tint and raised surface.
+            // Remove red contamination in semi-transparent note pixels. In the
+            // interior retain the original warm white tint and raised surface.
             int combined=a+shadow*(255-a)/255;
             int rgb=0;
             for(int k=0;k<3;k++){

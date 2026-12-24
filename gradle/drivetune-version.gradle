@@ -1,6 +1,6 @@
 // Read upstream's untouched defaultConfig once, after the Android DSL is complete.
 // Fork-only hotfixes: add e.g. 108: 2 here. A new upstream code starts at revision 1.
-def revisions = [:]
+def revisions = [108: 2] // DriveTune red launcher artwork
 
 project(':app').plugins.withId('com.android.application') {
     project(':app').extensions.getByName('androidComponents').finalizeDsl { dsl ->

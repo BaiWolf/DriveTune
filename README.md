@@ -1,6 +1,6 @@
 <div align="center">
 
-<img src="assets/drivetune.svg" width="128" height="128" alt="DriveTune" />
+<img src="assets/drivetune.png" width="128" height="128" alt="DriveTune" />
 
 # DriveTune
 

@@ -21,6 +21,7 @@ import androidx.media3.datasource.cache.CacheSpan
 import androidx.media3.datasource.cache.SimpleCache
 import androidx.media3.datasource.okhttp.OkHttpDataSource
 import androidx.media3.exoplayer.offline.DefaultDownloadIndex
+import androidx.media3.exoplayer.offline.DefaultDownloaderFactory
 import androidx.media3.exoplayer.offline.Download
 import androidx.media3.exoplayer.offline.DownloadManager
 import androidx.media3.exoplayer.offline.DownloadNotificationHelper
@@ -61,6 +62,7 @@ import com.dd3boh.outertune.db.entities.SongEntity
 import com.dd3boh.outertune.di.AppModule.PlayerCache
 import com.dd3boh.outertune.di.DownloadCache
 import com.dd3boh.outertune.models.MediaMetadata
+import com.dd3boh.outertune.models.toMediaMetadata
 import com.dd3boh.outertune.playback.DownloadUtil.Companion.STATE_DOWNLOADING
 import com.dd3boh.outertune.playback.DownloadUtil.Companion.STATE_INVALID
 import com.dd3boh.outertune.playback.downloadManager.ConvertNotice
@@ -121,6 +123,7 @@ import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.flow.getAndUpdate
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
@@ -195,7 +198,51 @@ class DownloadUtil @Inject constructor(
 
     // Concurrent, because media3 runs each download on its own thread and this is read and written
     // from all of them. An unsynchronised HashMap can corrupt its table under concurrent put.
-    private val songUrlCache = java.util.concurrent.ConcurrentHashMap<String, Pair<String, Long>>()
+    // Each song's address, until when it is good, and the client it came from (null for a stand-in's).
+    private val songUrlCache = java.util.concurrent.ConcurrentHashMap<String, Triple<String, Long, String?>>()
+
+    /** Which failed reads of a download are its address's fault, judged as the player judges its own: see [readFailed]. */
+    private val failedReads = Recovery.LoadFailures()
+
+    /** The clients whose address failed a song's download lately, asked last for it: SongRoutes, apart from the player's. */
+    private val downloadRoutes = SongRoutes()
+
+    /** How many new addresses a song's download may take in a while: past them it fails, rather than go round for ever. */
+    private val newAddresses = Recovery.Budget()
+
+    /**
+     * A read of [id]'s download failed with [error], and media3 is about to try again (ReadsTold). An address at fault,
+     * refused or failing twice in a moment (Recovery.LoadFailures), is forgotten and its client asked last for the song,
+     * so that the next try asks for another. It used to be kept for the six hours it was good for: every try, and every
+     * Download tapped after them, was refused the same way until the app was closed (#355). The player lets go of its own
+     * since 8 Oct 2026 (StreamAddresses).
+     */
+    private fun readFailed(id: String?, error: IOException) {
+        if (id == null || error is DownloadStartsAgain) return
+        val now = SystemClock.elapsedRealtime()
+        val online = runCatching { connectivityManager.activeNetwork != null }.getOrDefault(true)
+        if (failedReads.decide(id, error, now, online) != Recovery.Decision.CHANGE_ROUTE) return
+        val kept = songUrlCache[id] ?: return
+        if (newAddresses.take(id, now) == null) return
+        songUrlCache.remove(id)
+        downloadRoutes.mark(id, kept.third, now)
+        val why = Recovery.status(error)?.let { "was refused (HTTP $it)" } ?: "failed twice in a moment"
+        Log.i(TAG, "The download of $id $why: the next try asks for another address")
+    }
+
+    /**
+     * What a download wants of its walk, as the player does of a song's (YTPlayerUtils.RouteWish): the clients whose
+     * address failed it lately asked last, and, taken up from [position], the stream its part is of when it is offered.
+     */
+    private fun wishOf(id: String, position: Long): YTPlayerUtils.RouteWish {
+        val row = if (position > 0L) runCatching { database.readOrNull { formatRow(id) } }.getOrNull() else null
+        return YTPlayerUtils.RouteWish(
+            id,
+            avoid = downloadRoutes.avoid(id, SystemClock.elapsedRealtime()),
+            // The row is the player's as much as the download's: only when its length is the part's own.
+            sameStream = row?.takeIf { sameRecordedStream(it.contentLength, recordedLength(downloadCache, id)) }?.let { it.itag to it.contentLength },
+        )
+    }
 
     /** Serialises the player requests that downloads make. See the gate in the resolver. */
     private val resolveGate = Any()
@@ -244,6 +291,12 @@ class DownloadUtil @Inject constructor(
     ) { dataSpec ->
         val mediaId = dataSpec.key ?: error("No media id")
         val length = if (dataSpec.length >= 0) dataSpec.length else 1
+        // Nothing is read past a start that is gone. After a failure media3 opens once more, at once and at the same
+        // place, so a part dropped below was followed by the rest of the new stream, and the download ended without its
+        // start (#496). This try ends here; the next one starts the song again (FreshDownloader).
+        if (dataSpec.position > 0L && !downloadCache.isCached(mediaId, 0L, dataSpec.position)) {
+            throw DownloadStartsAgain("the start of this song is not on the phone any more")
+        }
         // What this download asks for (Unreleased.DOWNLOAD_QUALITY): the Download quality, or Audio
         // quality for Same as playback, and what the player plays. Read once, so that the cached copy
         // is judged by it, the stream is picked by it and the copy is recorded at it, even if a
@@ -329,7 +382,7 @@ class DownloadUtil @Inject constructor(
         // recording goes by now, as the player plays it: see StandIns. Downloads keep a run of
         // their own, so a batch of them cannot end the player's (GoneRun), and report nothing.
         val resolveBegan = System.currentTimeMillis()
-        val played = runBlocking(Dispatchers.IO) {
+        val played = runBlocking(Dispatchers.IO + wishOf(mediaId, dataSpec.position)) {
             StandIns(
                 resolve = { id ->
                     paced()
@@ -358,14 +411,15 @@ class DownloadUtil @Inject constructor(
         // The same for a part of another quality: Auto takes one stream on Wi-Fi and another on mobile data,
         // and Audio quality or Download quality may change between a start and its resume. Judged by the length
         // the download's own cache recorded as it began; the format row is the player's as much as the download's.
-        if (dataSpec.position > 0L) {
+        // And for a start fetched for a later part that is kept, a download that had ended without its start (#496).
+        if (dataSpec.position > 0L || downloadCache.getCachedSpans(mediaId).isNotEmpty()) {
             val part = runCatching { database.readOrNull { formatRow(mediaId) } }.getOrNull()
             val another = partIsAnotherStream(recordedLength(downloadCache, mediaId), format.contentLengthOrZero())
             if (another || anotherUpload(part?.itag, part?.contentLength, format.itag, format.contentLengthOrZero())) {
                 runCatching { downloadCache.removeResource(mediaId) }
                     .onFailure { Log.w(TAG, "Could not drop the part of $mediaId that is another stream's", it) }
                 Log.i(TAG, "The part of $mediaId already downloaded is another stream's (${if (another) "its length" else "another upload"}): starting again")
-                throw IOException("the part of this song already downloaded is another stream's")
+                throw DownloadStartsAgain("the part of this song already downloaded is another stream's")
             }
         }
         // A whole copy of the song itself is not given up for a stand-in's stream.
@@ -413,7 +467,12 @@ class DownloadUtil @Inject constructor(
         }
         val streamUrl = downloadAddress(streamed.streamUrl, format.contentLength)
 
-        songUrlCache[mediaId] = streamUrl to System.currentTimeMillis() + (streamed.streamExpiresInSeconds * 1000L)
+        songUrlCache[mediaId] = Triple(
+            streamUrl,
+            System.currentTimeMillis() + (streamed.streamExpiresInSeconds * 1000L),
+            // Under its own id only: a stand-in's route is another song's.
+            streamed.client.takeIf { played.from == mediaId },
+        )
         dataSpec.withUri(streamUrl.toUri())
     }
     val downloadNotificationHelper = DownloadNotificationHelper(context, ExoDownloadService.CHANNEL_ID)
@@ -421,7 +480,17 @@ class DownloadUtil @Inject constructor(
     /** The run of downloads the notification counts through, from its first song to its last. */
     internal val downloadRun = DownloadRun()
     val downloadManager: DownloadManager =
-        DownloadManager(context, databaseProvider, downloadCache, dataSourceFactory, Executor(Runnable::run)).apply {
+        DownloadManager(
+            context,
+            DefaultDownloadIndex(databaseProvider),
+            // As media3 makes them itself, but a fresh one for each try: see FreshDownloader.
+            FreshDownloader.Factory(
+                DefaultDownloaderFactory(
+                    CacheDataSource.Factory().setCache(downloadCache).setUpstreamDataSourceFactory(ReadsTold.Factory(dataSourceFactory, ::readFailed)),
+                    Executor(Runnable::run),
+                )
+            ),
+        ).apply {
             maxParallelDownloads = 3
             // Download on Wi-Fi only as it is set, and always while Battery use is on Saver.
             requirements = downloadRequirements(wifiOnlyNow())
@@ -486,6 +555,34 @@ class DownloadUtil @Inject constructor(
     /** The download of [songId] as the screens show it: see [recordedUntilListed]. */
     fun getDownload(songId: String): Flow<LocalDateTime?> =
         combine(downloads, recordedUntilListed.shown) { live, recorded -> DownloadShown.of(songId, live, recorded, scanTouchedIds) }
+
+    /** Whether the download cache opened as the app started: one that did not says that it holds nothing. */
+    private val insideOpens by lazy { runCatching { downloadCache.checkInitialization() }.isSuccess }
+
+    /**
+     * Whether the download of [id], finished as far as media3's index knows, has a part missing on the phone (missesPart,
+     * #496). It does not count as downloaded: the song played online, where it streams, and offline failed as "marked as
+     * downloaded, but its file is missing or incomplete", and every Download button passed it over. Off the main thread.
+     */
+    private fun partMissing(id: String): Boolean = insideOpens && downloadCache.missesPart(id)
+
+    private val _notWhole = MutableStateFlow<List<MediaMetadata>>(emptyList())
+
+    /**
+     * The songs the scan at the start found with such a download (partMissing) and with no file in a folder. They left the
+     * downloaded songs without a word, and offline the player said "No network connection" of them: said on a card over the
+     * downloaded songs (DownloadsNotWholeNote), and by the player in the words it had ([isNotWhole]). Each until its
+     * download is asked for again or removed: what becomes of it then is told as any download's.
+     *
+     * Not the ones emptied since they finished (emptiedSince): cleared, or moved into a folder, and nothing of them failed.
+     */
+    val notWhole: StateFlow<List<MediaMetadata>> = _notWhole.asStateFlow()
+
+    /** Whether the download of [id] is one of [notWhole]. */
+    fun isNotWhole(id: String): Boolean = _notWhole.value.any { it.id == id }
+
+    /** The card's Download: all of them again, as a playlist's Download asks. Nothing they still hold is removed. */
+    fun downloadNotWhole() = download(_notWhole.getAndUpdate { emptyList() })
 
     /** Whether [id] has landed, in the app or in a download folder. A song on its way is not yet. */
     fun isDownloaded(id: String): Boolean = hasLanded(downloads.value[id])
@@ -1192,6 +1289,13 @@ class DownloadUtil @Inject constructor(
     }
 
     /**
+     * Cancel, for the songs of a playlist, an album or a selection: what is still on its way goes, what has come in stays.
+     * The turning wheel at the top of those pages took every download of the list away, the finished ones and their files
+     * too, and asked nothing.
+     */
+    fun cancelDownloads(ids: List<String>) = stillOnTheirWay(ids, downloads.value).forEach(::removeDownload)
+
+    /**
      * Download again, the way out of a damaged download on the player's error (DamagedDownload, #327), and only on the
      * person's tap there. The download is removed the one way Remove download removes it ([removeDownload]: a file in a
      * download folder goes only when DownloadOwnership proves it InterTune's, and the toast says why one stays). Once the
@@ -1403,6 +1507,13 @@ class DownloadUtil @Inject constructor(
                     removedCount++
                     owedMoves.settled(listOf(s.key))
                     Log.i(TAG, "The download of ${s.key} was removed: it does not go into the folder")
+                    return@forEach
+                }
+                // One with a part missing (#496) is not written into the folder: its pieces one after another make a file
+                // nothing can read, and the copy in the app would go for it.
+                if (downloadCache.missesPart(s.key)) {
+                    owedMoves.settled(listOf(s.key))
+                    Log.w(TAG, "The download of ${s.key} has a part missing: it does not go into the folder")
                     return@forEach
                 }
                 // Copied from the cache's files as the new file is written: read whole into memory
@@ -1751,7 +1862,7 @@ class DownloadUtil @Inject constructor(
             downloadManager.downloadIndex.getDownloads().use { cursor ->
                 while (cursor.moveToNext()) {
                     val download = cursor.download
-                    if (completedDownloadTime(download.state, download.updateTimeMs) != null) count++
+                    if (completedDownloadTime(download.state, download.updateTimeMs) != null && !partMissing(download.request.id)) count++
                 }
             }
         }.onFailure { Log.w(TAG, "Could not count the downloads inside the app", it) }
@@ -1889,15 +2000,28 @@ class DownloadUtil @Inject constructor(
         // only finished downloads, so these come from the index, as the scan's sentinel used to
         // bring them.
         val inFlight = mutableMapOf<String, LocalDateTime>()
+        val partsMissing = mutableListOf<String>()
+        var emptied = 0
         downloadManager.downloadIndex.getDownloads().use { cursor ->
             while (cursor.moveToNext()) {
                 val download = cursor.download
+                // A finished download with a part missing (partMissing) keeps no song: a file of it is looked for in the
+                // folders like any other's, and without one the song is not downloaded, and Download brings what is missing.
+                if (download.state == Download.STATE_COMPLETED && partMissing(download.request.id)) {
+                    if (downloadCache.emptiedSince(download.request.id, download.bytesDownloaded)) emptied++
+                    else partsMissing += download.request.id
+                    continue
+                }
                 missingFiles.removeIf { it.id == download.request.id }
                 if (stateToLocalDateTime(download) == STATE_DOWNLOADING) {
                     inFlight[download.request.id] = STATE_DOWNLOADING
                 }
             }
         }
+        if (partsMissing.isNotEmpty()) {
+            Log.i(TAG, "${partsMissing.size} finished downloads have a part missing on the phone: they do not count as downloaded")
+        }
+        if (emptied > 0) Log.i(TAG, "$emptied finished downloads have nothing left in the app: cleared since, or moved into a folder")
         // A song the listing did not bring is looked at by its own file before it goes: a listing can
         // come back short, and this runs at every start (DownloadScanPlan, dvd 20 Nov 2026).
         val checked = localMgr.lookAgain(missingFiles.mapNotNull { s -> s.song.localPath?.let { s.song.id to it } }.toMap())
@@ -1909,7 +2033,7 @@ class DownloadUtil @Inject constructor(
 
         database.transaction {
             missingFiles.forEach {
-                Log.v(TAG, "Shedding: [${it.id}] ${it.song.title}")
+                Log.v(TAG, "Shedding: [${it.id}]")
                 removeDownloadSong(it.song.id)
             }
         }
@@ -1932,6 +2056,9 @@ class DownloadUtil @Inject constructor(
         // Here and not only after the first rescan in init: a scan asked for at the start
         // (scanDownloads) can take the lock first, and its own rescan is the first listing then.
         recordedUntilListed.listed()
+        // Said, those no folder has a file of either and nobody has asked for again meanwhile (notWhole).
+        _notWhole.value = partsMissing.filterNot { it in downloads.value }.chunked(900)
+            .flatMap { database.songsByIds(it).first() }.map { it.toMediaMetadata() }
         isProcessingDownloads.value = false
         Log.i(TAG, "-rescanDownloads()")
     }
@@ -1973,7 +2100,10 @@ class DownloadUtil @Inject constructor(
             downloadManager.downloadIndex.getDownloads().use { cursor ->
                 while (cursor.moveToNext()) {
                     val download = cursor.download
-                    completedDownloadTime(download.state, download.updateTimeMs)?.let { inside[download.request.id] = it }
+                    // Not one with a part missing: see partMissing.
+                    completedDownloadTime(download.state, download.updateTimeMs)
+                        ?.takeUnless { partMissing(download.request.id) }
+                        ?.let { inside[download.request.id] = it }
                 }
             }
             // A song the listing did not bring is looked at by its own file before it goes.
@@ -2182,6 +2312,9 @@ class DownloadUtil @Inject constructor(
                         says.forget(download.request.id)
                     }
 
+                    // Asked for again, or removed: no longer one the scan found not whole (notWhole).
+                    _notWhole.update { songs -> songs.filterNot { it.id == download.request.id } }
+
                     // Before the map changes, so a rescan merging at the same moment keeps this
                     // value. See scanTouchedIds.
                     scanTouchedIds.add(download.request.id)
@@ -2225,6 +2358,8 @@ class DownloadUtil @Inject constructor(
                     if (download.state == Download.STATE_FAILED) {
                         runCatching { downloadManager.removeDownload(download.request.id) }
                             .onFailure { Log.w(TAG, "Could not free what the failed download of ${download.request.id} had", it) }
+                        // And its address: Download tapped after this asks for one afresh (#355, readFailed).
+                        songUrlCache.remove(download.request.id)
                     }
                 }
             }
@@ -2237,6 +2372,10 @@ fun stateToLocalDateTime(download: Download): LocalDateTime =
 
 /** Whether a date from the downloads map is a download that has landed: a real date, not the mark of one on its way. */
 fun hasLanded(date: LocalDateTime?): Boolean = date != null && date > DownloadUtil.STATE_DOWNLOADING
+
+/** The ones of [ids] that wait or come down right now: what Cancel takes back. */
+fun stillOnTheirWay(ids: List<String>, downloads: Map<String, LocalDateTime>): List<String> =
+    ids.distinct().filter { downloads[it] == DownloadUtil.STATE_DOWNLOADING }
 
 /**
  * What a download scan stores in dateDownload for one of media3's downloads: when it finished, or

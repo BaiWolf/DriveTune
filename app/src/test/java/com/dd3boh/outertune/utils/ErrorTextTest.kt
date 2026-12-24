@@ -8,6 +8,7 @@ package com.dd3boh.outertune.utils
 
 import androidx.media3.common.PlaybackException
 import androidx.media3.exoplayer.source.UnrecognizedInputFormatException
+import io.ktor.http.IllegalHeaderValueException
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertSame
@@ -167,6 +168,58 @@ class ErrorTextTest {
         ).forEach { assertEquals(it, ErrorText.withoutAddresses(it)) }
     }
 
+    @Test
+    fun `a sign-in or an email address a failure quotes never gets through`() {
+        // Made up, in the shapes the real ones have.
+        val cookie = "SID=g.a000aaaa; HSID=Abb; SSID=Acc; APISID=dd/ee; SAPISID=ff-gg; __Secure-1PSIDTS=sidts-hh; LOGIN_INFO=AFmm:QUQ3"
+        val said = listOf(
+            "io.ktor.http.IllegalHeaderValueException: Header value '$cookie\r' contains illegal character '\r' (code 13)" to
+                "io.ktor.http.IllegalHeaderValueException: Header value '…' contains illegal character '\r' (code 13)",
+            "cookie: $cookie" to "cookie: SID=…; HSID=…; SSID=…; APISID=…; SAPISID=…; __Secure-1PSIDTS=…; LOGIN_INFO=…",
+            "Authorization: SAPISIDHASH 1759876543_0123456789abcdef0123456789abcdef01234567 SAPISID1PHASH 1759876543_0123456789abcdef0123456789abcdef01234567" to
+                "Authorization: SAPISIDHASH … SAPISID1PHASH …",
+            "Authorization: Token 01234567-89ab-cdef-0123-456789abcdef refused" to "Authorization: Token … refused",
+            "GET https://ws.audioscrobbler.com/2.0/?method=user.getInfo&sk=0123456789abcdef&api_sig=fedcba98&format=json" to
+                "GET https://ws.audioscrobbler.com/2.0/?method=user.getInfo&sk=…&api_sig=…&format=json",
+            "JSON input: .....\"email\":{\"simpleText\":\"some.one+music@mail.example.org\"}....." to
+                "JSON input: .....\"email\":{\"simpleText\":\"an email address\"}.....",
+        )
+        for ((was, now) in said) {
+            assertEquals(now, ErrorText.withoutAddresses(was))
+            // Given twice, it comes back as it is.
+            assertEquals(now, ErrorText.withoutAddresses(now))
+        }
+        // What only looks a little like one stays: an object's own name, a word before a token, a song's id.
+        for (fine in listOf("job=StandaloneCoroutine{Cancelling}@a1b2c3d", "Unexpected JSON token at offset 12", "[AlNEtjBX1wU] RESIDENT=4", "com.x.Y@1f2e3d4c")) {
+            assertEquals(fine, ErrorText.withoutAddresses(fine))
+        }
+    }
+
+    @Test
+    fun `a sign-in that a line's end cut short never gets through either, whole or a line at a time`() {
+        // A sign-in with a line's end on it or in it, as Ktor quotes it. The parts are made up.
+        val cookie = "SID=g.a000-secret1; HSID=Asecret2; SAPISID=x/secret3; __Secure-3PSIDTS=sidts-secret4; LOGIN_INFO=AFm:secret5; PREF=f6=40"
+        for (broken in listOf(
+            cookie + "\r", "\n" + cookie, cookie.replace("; SAPISID", ";\nSAPISID"), "SAPISIDHASH 1766348000_secret6\u0001",
+            // Cookies of Google's under other names, one with a quote in it, and the visitor data.
+            "SID=secret7; __Host-1PLSID=secret8;\nLSID=secret9", "SID=abc'secret10; PREF=f6=40\r", "Cgt-secret11%3D%3D\r",
+        )) {
+            val failure = IllegalHeaderValueException(broken, broken.indexOfFirst { it < ' ' })
+            assertTrue("the library no longer says the value, and this can go", "secret" in failure.toString())
+            val wrapped = RuntimeException("Could not load the page", failure)
+            val kept = listOf(
+                ErrorText.of(wrapped), ErrorText.withoutAddresses(failure.toString()), ErrorText.forLog(failure).stackTraceToString(),
+                FailureLog.line("Loading an album", wrapped), FailureLog.line("Loading an album", failure),
+            ) + failure.toString().lines().map { ProblemLog.scrub(it) }
+            for (text in kept) assertFalse(text, "secret" in text)
+            // Why it failed stays, which is what the line is read for.
+            assertTrue("contains illegal character" in ErrorText.of(wrapped))
+            assertTrue(FailureLog.line("Loading an album", failure).startsWith("Loading an album did not work: IllegalHeaderValueException: Header value '…"))
+        }
+        // Words about a cookie are not one.
+        for (text in listOf("Unexpected char 0x0d at 120 in cookie value", "the cookie has no SAPISID")) assertEquals(text, ErrorText.withoutAddresses(text))
+    }
+
     /**
      * A stream that could not be reached, top to bottom, as the error screen has it. The frames
      * and their line numbers are made up as well.
@@ -257,6 +310,7 @@ class ErrorTextTest {
         listOf(
             refused4, timedOut6, "from /:: (port 0)", "$host/[2001:db8::1234]:443", "$host/::ffff:203.0.113.57",
             unreachable().stackTraceToString(), "ip=2001%3Adb8%3A%3A1234&itag=251", "192.0.2 (port 443).44", ":: (port 443)1234",
+            "Header value 'SID=abc; HSID=def' contains illegal character", "Header value 'SID=abc",
         ).map { ErrorText.withoutAddresses(it) }.forEach { assertEquals(it, ErrorText.withoutAddresses(it)) }
     }
 
@@ -324,6 +378,11 @@ class ErrorTextTest {
         assertEquals(shown, CrashLog.withoutAddresses(shown))
         // Something that is not a report at all is not guessed at.
         assertEquals("0.10.9.5", CrashLog.withoutAddresses("0.10.9.5"))
+        // It goes where Report a problem goes, so it leaves out what that leaves out: a file's folders, the stream's server.
+        assertEquals(
+            header + "java.io.FileNotFoundException: …/x.mp3: open failed: ENOENT, a stream host",
+            CrashLog.withoutAddresses(header + "java.io.FileNotFoundException: /storage/emulated/0/Music/Mel's Phone/x.mp3: open failed: ENOENT, $cdn"),
+        )
     }
 
     // The log.

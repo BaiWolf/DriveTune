@@ -268,8 +268,17 @@ class TogetherSession(
         },
         client = OkHttpClient(),
         scope = scope,
+        opens = ::isOurs,
     )
     private var gap = ClockGap()
+
+    /**
+     * Whether [word] is one of the room's: opened with its key, and sealed by the phone that signed it, as decodeFrom asks.
+     * From the relays' own threads.
+     */
+    private fun isOurs(word: NostrEvent): Boolean =
+        word.kind == TogetherMessage.KIND && code.open(word.content)?.let { TogetherMessage.sealedBy(it, word.pubkey) } == true
+
     /** Who made the room: this phone, or the first that said so in its Here. */
     private var ownerKey: String? = if (owner) me else null
     /** Who everyone follows: the owner's word, or before it, whoever sends the playback. */
@@ -947,12 +956,25 @@ class TogetherSession(
         // that moment reads it in what the relays kept (RoomHandOn).
         if (message is TogetherMessage.Here && message.host != null) handOnHeard(from, message.host, message.leadSince)
         val over = when {
-            message is TogetherMessage.Here && message.owner -> ends.owner(from)
-            message == TogetherMessage.End -> from == ownerKey || ends.end(from)
+            message is TogetherMessage.Here && message.owner -> ends.owner(from) && (from == ownerKey || believed())
+            message == TogetherMessage.End -> from == ownerKey || ends.end(from) && believed()
             else -> false
         }
         if (over) endedBefore()
     }
+
+    /**
+     * Whether someone who says they made the room is believed now, not being the host this phone knows
+     * (RoomEnds.believed): never while that host is heard, nor on the host's own phone.
+     */
+    private fun believed(): Boolean = RoomEnds.believed(
+        hosting = owner,
+        hostKnown = ownerKey != null,
+        hostAway = HostAbsence.away(System.currentTimeMillis(), maxOf(ownerHeardAt, startedAt)),
+    )
+
+    /** Whether the phone with [key] is taken for the room's host, [said] being whether it says so itself. */
+    private fun isHost(key: String, said: Boolean): Boolean = key == ownerKey || said && believed()
 
     /** The room was closed before this phone came, or while it was away: ended here at once, with the line it deserves. */
     private fun endedBefore() {
@@ -994,7 +1016,8 @@ class TogetherSession(
             // that the Pixel was joining). Once: a guest heard again after a while away comes in again.
             // InterTune's developer's phone, by the proof in its Here (DevBadge): checked off the main thread, once a proof;
             // the host's line for a newcomer waits for the check to name him so.
-            val joined = owner && newcomer && !message.owner
+            // Not for the host itself: the one this phone takes for it (isHost).
+            val joined = owner && newcomer && !isHost(from, message.owner)
             val proof = message.dev
             if (devs.due(from, proof) && proof != null) {
                 scope.launch {
@@ -1012,7 +1035,7 @@ class TogetherSession(
                 Log.i(TAG, "The room was made by ${from.take(8)}")
             }
             // The one who made the room had already said it is over (its close came first, before this phone knew it).
-            if (message.owner && ends.owner(from)) {
+            if (message.owner && ends.owner(from) && (from == ownerKey || believed())) {
                 endedBefore()
                 return
             }
@@ -1168,7 +1191,8 @@ class TogetherSession(
                     return
                 }
             }
-            TogetherMessage.End -> if (from == ownerKey || ends.end(from)) {
+            // The host's, or where it is not known to this phone, one of those RoomEnds keeps.
+            TogetherMessage.End -> if (from == ownerKey || ends.end(from) && believed()) {
                 Log.i(TAG, "The owner closed the room")
                 ReportTrail.thisRun.room(ReportTrail.Room.CLOSED_BY_HOST)
                 closed(R.string.together_closed)
@@ -1244,7 +1268,7 @@ class TogetherSession(
     private fun publish() {
         val members = heard.keys.map { key ->
             val (name, saidOwner) = said[key] ?: ("" to false)
-            Member(key, name, owner = saidOwner || key == ownerKey, leader = key == leaderKey, dev = devs.proven(key))
+            Member(key, name, owner = isHost(key, saidOwner), leader = key == leaderKey, dev = devs.proven(key))
         }.sortedWith(compareByDescending<Member> { it.owner }.thenByDescending { it.leader })
         _status.value = _status.value.copy(
             others = heard.size,

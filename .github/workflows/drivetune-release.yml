@@ -3,18 +3,20 @@ name: Build and release DriveTune
 on:
   push:
     branches: [carwith]
+  pull_request:
+    branches: [carwith]
   workflow_dispatch:
 
 permissions:
   contents: read
 
 concurrency:
-  group: drivetune-release
+  group: drivetune-release-${{ github.event.pull_request.number || 'stable' }}
   cancel-in-progress: false
 
 jobs:
   build:
-    if: github.repository == 'BaiWolf/DriveTune' && github.ref == 'refs/heads/carwith'
+    if: github.repository == 'BaiWolf/DriveTune' && (github.ref == 'refs/heads/carwith' || github.event_name == 'pull_request')
     runs-on: ubuntu-24.04
     timeout-minutes: 45
     steps:
@@ -40,6 +42,17 @@ jobs:
         run: |
           mapfile -t apks < <(find app/build/outputs/apk/core/release -maxdepth 1 -type f -name '*.apk')
           test "${#apks[@]}" -eq 1
+          # Check the actual manifest, including on unsigned synchronization PRs.
+          meta="$("$ANDROID_HOME/build-tools/36.0.0/aapt" dump badging "${apks[0]}")"
+          upstream="$(sed -nE 's/^ +versionCode = ([0-9]+).*$/\1/p' app/build.gradle.kts)"
+          [[ "$upstream" =~ ^[0-9]+$ ]]
+          name="$(sed -n "s/^package: .*versionName='\([^']*\)'.*/\1/p" <<< "$meta")"
+          code="$(sed -n "s/^package: .*versionCode='\([^']*\)'.*/\1/p" <<< "$meta")"
+          [[ "$name" =~ ^6\.0\.${upstream}\.([0-9]{1,2})$ ]]
+          test "$code" -eq "$((70000 + upstream * 100 + BASH_REMATCH[1]))"
+          grep -Fq "package: name='com.kugou.android.lite'" <<< "$meta"
+          grep -Fq "application-label:'DriveTune'" <<< "$meta"
+          echo "Verified DriveTune $name ($code), based on upstream code $upstream"
           mkdir -p "$RUNNER_TEMP/unsigned"
           cp "${apks[0]}" "$RUNNER_TEMP/unsigned/DriveTune-unsigned.apk"
       - uses: actions/upload-artifact@v4
@@ -50,6 +63,7 @@ jobs:
 
   release:
     needs: build
+    if: github.event_name != 'pull_request' && github.ref == 'refs/heads/carwith' && github.repository == 'BaiWolf/DriveTune'
     runs-on: ubuntu-24.04
     timeout-minutes: 10
     permissions:

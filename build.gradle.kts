@@ -36,3 +36,4 @@ subprojects {
 }
 
 apply(from = "gradle/drivetune-native.gradle")
+apply(from = "gradle/drivetune-version.gradle")

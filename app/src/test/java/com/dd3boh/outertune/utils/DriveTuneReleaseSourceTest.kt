@@ -16,6 +16,19 @@ class DriveTuneReleaseSourceTest {
         assertFalse(DriveTuneReleaseSource.isInstalledVariant("com.kugou.android.lite.debug"))
     }
 
+    @Test fun `next stable release is valid both online and in the offline cache`() {
+        val page = "${DriveTuneReleaseSource.REPOSITORY}/releases/tag/v6.0.108.1"
+        val name = "DriveTune-6.0.108.1-core-release-80801.apk"
+        val apk = "${DriveTuneReleaseSource.REPOSITORY}/releases/download/v6.0.108.1/$name"
+        val candidate = UpdateChecker.Update(80801, "6.0.108.1", page, apk, 1000L, "")
+        assertEquals(80801, DriveTuneReleaseSource.assetCode(name))
+        assertTrue(DriveTuneReleaseSource.releasePage(page))
+        assertTrue(DriveTuneReleaseSource.assetUrl(apk, name))
+        assertTrue(whereOursAre(candidate, DriveTuneReleaseSource.REPOSITORY + "/releases", null))
+        assertFalse(whereOursAre(candidate.copy(downloadUrl = "https://example.org/$name"),
+            DriveTuneReleaseSource.REPOSITORY + "/releases", null))
+    }
+
     @Test fun `rejects upstream other packages and spoofed hosts`() {
         assertFalse(DriveTuneReleaseSource.assetUrl(url.replace("BaiWolf/DriveTune", "ItzSkyeYT/InterTune")))
         assertFalse(DriveTuneReleaseSource.assetUrl(url.replace("github.com", "github.com.example.org")))

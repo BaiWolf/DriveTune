@@ -518,7 +518,11 @@ class UpdateInstaller @Inject constructor(
             if (left.progress < ACCEPTED_PROGRESS) runCatching { installer.abandonSession(left.sessionId) }
         }
         _state.value = State.Preparing
+        // DriveTune and no other: with its name given, Android refuses an apk of any other, as it refuses one signed with
+        // another key.
+        val app = updatePackage(context.packageName, BuildConfig.PREVIEW_FEATURES, fake = fakeUpdateBytes(context) != null)
         val params = PackageInstaller.SessionParams(PackageInstaller.SessionParams.MODE_FULL_INSTALL)
+            .apply { setAppPackageName(app) }
         val id = installer.createSession(params)
         try {
             installer.openSession(id).use { session ->
@@ -808,6 +812,14 @@ internal fun sessionVerdict(
     !handedOver && quietMs >= HANDOVER_QUIET_MS -> SessionVerdict.STALLED
     else -> SessionVerdict.WAITING
 }
+
+/**
+ * The one app an update may install, by its package name: this app, [own]. A Preview, a Tester or a debug build
+ * ([previewFeatures]) has a name of its own and is offered the released DriveTune, which goes in beside it as it always
+ * has; the [fake] update of a debug build is that build again (FAKE_UPDATE_FILE).
+ */
+internal fun updatePackage(own: String, previewFeatures: Boolean, fake: Boolean): String =
+    if (previewFeatures && !fake) DriveTuneReleaseSource.PACKAGE else own
 
 /**
  * Debug builds only: with this file in filesDir, UpdateChecker reports a newer version, and the
